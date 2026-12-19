@@ -1,62 +1,75 @@
-# Strategi & Perintah — Breakout Scanner v3
+# Strategi & Perintah — Breakout Scanner v3.1
 
-Dokumen ini punya dua isi:
-1. **Perintah (prompt) versi terbaru**, kalau ingin meminta AI mana pun membangun atau mengubah bot ini.
-2. **Aturan persis** yang dijalankan kode. Semua angkanya bisa diubah di `config.py`.
-
-Riwayat singkat: versi sebelumnya (entry limit di Order Block) sudah diuji 45 hari dengan 10 variasi,
-dan semuanya rugi (win rate 7–13%). Karena itu pemicu sinyal diganti menjadi **breakout**.
-FVG dan OB sekarang hanya penambah skor.
+Dokumen ini punya tiga isi:
+1. **Riwayat hasil uji**, supaya jelas kenapa strateginya seperti sekarang.
+2. **Perintah (prompt) versi terbaru**, kalau ingin meminta AI mana pun membangun atau mengubah bot ini.
+3. **Aturan persis** yang dijalankan kode. Semua angkanya bisa diubah di `config.py`.
 
 ---
 
-## 1. Perintah versi terbaru (siap pakai)
+## 1. Riwayat hasil uji
+
+| Versi | Ide | Hasil backtest |
+|---|---|---|
+| v2 | Entry limit di Order Block (SMC) | Semua 10 variasi rugi, win rate 7–13%, sekitar −0,5R/trade |
+| v3 | **Breakout** sebagai pemicu, FVG/OB sebagai skor | 1 dari 10 positif dan stabil: **M15 · limit di retest**, 126 trade, +0,24R, PF 1,38 (tanpa batas portofolio) |
+| v3.1 | Kandidat v3 + simulasi portofolio, uji data baru 70/30, partial/trailing, filter rezim, risiko ikut skor, 30 koin | *Jalankan mode eksperimen* |
+
+Pelajaran yang dipegang:
+- Pilih pengaturan berdasarkan data latihan (IS).
+- Percaya hanya jika data ujian (OOS) juga positif.
+- Jangan mengutak-atik angka sampai hijau, karena itu overfitting.
+
+---
+
+## 2. Perintah versi terbaru (siap pakai)
 
 > Bangun scanner sinyal trading untuk perpetual futures di Hyperliquid. **Setiap sinyal wajib
 > berasal dari breakout.** FVG, Order Block, liquidity sweep, kompresi, dan equal highs/lows hanya
-> boleh menambah skor, tidak boleh menjadi alasan utama sinyal. Tulis semua aturan sebagai kode
-> yang bisa diuji.
+> boleh menambah skor. Tulis semua aturan sebagai kode yang bisa diuji. Live dan backtest harus memakai
+> fungsi deteksi dan manajemen trade yang sama.
 >
 > **Breakout (pemicu utama)**
-> - Level = high (untuk long) atau low (untuk short) tertinggi/terendah dari 48 candle sebelumnya.
->   Level harus sudah terbentuk minimal 6 candle sebelum breakout.
-> - Candle breakout harus close melewati level, panjangnya ≥1,2×ATR, body ≥50% dari panjang candle,
->   dan volume ≥1,5× rata-rata 20 candle.
-> - Breakout dianggap gagal jika ada close yang kembali lebih dari 0,5×ATR ke dalam range.
-> - Struktur di timeframe bias (H1 untuk setup M15, H4 untuk setup H1) harus searah breakout.
+> - Level = high/low tertinggi/terendah 48 candle sebelumnya, minimal berumur 6 candle.
+> - Candle breakout harus close melewati level, panjangnya ≥1,2×ATR, body ≥50%, dan volume ≥1,5×
+>   rata-rata 20 candle.
+> - Breakout gagal jika ada close kembali lebih dari 0,5×ATR ke dalam range.
+> - Struktur di timeframe bias harus searah (H1 untuk setup M15, H4 untuk setup H1).
 >
-> **Tiga cara entry (pilih lewat config, bandingkan lewat backtest)**
-> - Konfirmasi: tunggu harga retest level (masuk 0,15×ATR dari level), lalu candle close menolak
->   dan kembali searah breakout → entry market. SL di bawah low retest (atau di atas high retest
->   untuk short) + buffer.
-> - Momentum: entry market saat candle breakout close. SL di balik level atau di tengah candle breakout.
-> - Retest: pasang limit di level. SL 1×ATR di balik level.
+> **Entry (default: limit di retest)**
+> - Retest: limit di level + 0,15×ATR, SL 1×ATR di balik level, limit batal setelah 4 jam atau jika
+>   harga sampai TP tanpa menyentuh entry.
+> - Alternatif yang bisa diuji: konfirmasi (retest lalu candle menolak → entry market) dan momentum
+>   (entry market saat breakout).
 >
-> **Target & filter**
-> - TP di level likuiditas berikutnya (swing, PDH/PDL, swing H4, ujung range 7 hari, measured move).
->   RR minimal 1:2.5 setelah fee dan slippage, maksimal 6R.
-> - Tolak setup jika ada level kuat yang menghalangi sebelum RR tercapai.
-> - BTC: bias, korelasi tiap koin ke BTC, kekuatan relatif, dominance 24 jam. Lewati setup yang
->   melawan BTC saat BTC sedang shock.
-> - Perp: funding crowded mengurangi skor, perubahan open interest dipakai sebagai konfirmasi.
->   Spread dan kedalaman orderbook dicek sebelum sinyal dikirim.
-> - Sinyal baru hanya di sesi London dan New York. Akhir pekan lebih ketat. Tidak ada sinyal
->   ±30 menit di sekitar rilis data berdampak tinggi.
+> **Exit (pilih lewat config, buktikan lewat backtest)**
+> - Fixed: tutup semua di TP = level likuiditas pertama dengan RR bersih ≥2.5 (maksimal 6R).
+> - Partial: tutup 50% di TP, SL sisa minimal di entry, lalu trailing stop 1,5×ATR dari harga terbaik.
+> - Trail: tanpa TP tetap, trailing stop 1,5×ATR mulai saat +1,5R.
+> - Semua mode: SL ke breakeven di +1,5R, dan tutup paksa setelah 24 jam (setup H1: 72 jam).
 >
-> **Manajemen & risiko**
-> - Geser SL ke entry saat +1,5R. Tutup paksa setelah 24 jam (setup H1: 72 jam).
->   Limit batal setelah 4 jam (setup H1: 12 jam).
-> - Risiko 1% per trade, maksimal 3 sinyal aktif, maksimal 2 searah pada koin yang berkorelasi tinggi.
->   Berhenti setelah 3× SL dalam sehari.
+> **Filter**
+> - Rezim pasar (opsional): trading hanya jika efficiency ratio H4 ≥0,30 (trending) dan ATR saat ini
+>   ≥ rata-rata ATR 200 candle (volatilitas mengembang).
+> - BTC: bias, korelasi, kekuatan relatif, dominance 24 jam. Lewati setup yang melawan BTC saat BTC shock.
+> - Perp: funding crowded mengurangi skor, OI sebagai konfirmasi, spread dan kedalaman orderbook dicek.
+> - Sesi London dan New York saja. Akhir pekan lebih ketat. Tidak ada sinyal ±30 menit di sekitar rilis data.
+>
+> **Risiko**
+> - Risiko 1% per trade. Opsional: risiko mengikuti skor (0,5× / 1× / 1,5×), tapi hanya jika backtest
+>   membuktikan sinyal skor tinggi memang lebih untung.
+> - Maksimal 3 sinyal aktif, maksimal 2 searah pada koin berkorelasi tinggi, berhenti setelah 3× SL per hari.
 >
 > **Pembuktian**
-> - Backtest candle demi candle dengan aturan yang sama, termasuk fee dan slippage, dengan asumsi
->   konservatif. Mode eksperimen membandingkan TF (M15/H1) × cara entry, dan stabilitas di dua paruh data.
+> - Backtest portofolio: semua koin disimulasikan bersamaan dengan batasan risiko di atas.
+> - Data dibagi 70% latihan dan 30% ujian. Tampilkan t-statistik, hasil per bulan, apakah skor berguna,
+>   rincian per kelompok, dan grafik equity.
+> - Mode eksperimen membandingkan variasi exit, filter, risiko, dan jumlah koin.
 > - Setiap sinyal live dilacak sampai selesai dan dicatat di jurnal, plus ringkasan harian.
 
 ---
 
-## 2. Aturan yang dijalankan kode
+## 3. Aturan yang dijalankan kode
 
 | Langkah | Aturan | Config |
 |---|---|---|
@@ -66,27 +79,25 @@ FVG dan OB sekarang hanya penambah skor.
 | Kualitas breakout | Candle ≥1,2×ATR, body ≥50%, volume ≥1,5× | `brk_min_atr`, `brk_body_ratio`, `brk_vol_mult` |
 | Breakout gagal | Close kembali >0,5×ATR ke dalam range | `brk_fail_atr` |
 | Bias | Struktur TF bias searah | `require_htf_bias` |
-| Entry | `confirm` / `momentum` / `retest` | `entry_mode`, `retest_tol_atr`, `confirm_window` |
-| SL | Lebar harus 0,5–3,5×ATR | `sl_buffer_atr`, `retest_sl_atr`, `min/max_risk_atr` |
+| Entry | `retest` (default) / `confirm` / `momentum` | `entry_mode`, `retest_tol_atr`, `retest_sl_atr` |
 | TP | Level likuiditas pertama dengan RR bersih ≥2.5, maksimal 6R | `min_rr`, `max_rr` |
-| Rintangan HTF | Tolak jika ada level kuat sebelum TP | `block_htf_obstacle` |
-| Skor sekunder | FVG +1 · OB +0,5 · sweep +1 · kompresi +0,5 · equal highs/lows +0,5 · volume +≤0,5 | `fvg_min_atr`, `compression_atr` |
+| Exit | `fixed` (default) / `partial` / `trail` | `exit_mode`, `partial_pct`, `trail_atr` |
+| Rezim pasar | ER H4 ≥0,30 dan ATR ≥ rata-rata 200 (jika aktif) | `use_regime_filter`, `regime_*` |
+| Skor sekunder | FVG +1 · OB +0,5 · sweep +1 · kompresi +0,5 · equal highs/lows +0,5 · volume +≤0,5 | — |
 | BTC | ± dikali korelasi · kekuatan relatif · dominance · blok saat shock | `btc_*`, `require_btc_alignment` |
-| Funding/OI | Crowded −1,5 · funding melawan posisi +0,5 · OI ±0,5 | `funding_crowded` |
-| Likuiditas | Spread ≤0,10%, kedalaman ±0,5% ≥ $25 ribu | `max_spread_pct`, `min_depth_usd` |
-| Sesi & berita | London/NY saja · blok ±30 menit rilis data | `trade_sessions`, `news_*` |
+| Funding/OI/likuiditas | Crowded −1,5 · OI ±0,5 · spread ≤0,10% · kedalaman ≥ $25 ribu | `funding_crowded`, `max_spread_pct` |
+| Sesi & berita | London/NY · blok ±30 menit rilis data | `trade_sessions`, `news_*` |
 | Skor minimal | 4,5 (akhir pekan +1) | `min_score` |
-| Manajemen | BE di +1,5R · tutup paksa 24 jam · slippage 0,03% | `be_at_r`, `max_trade_min`, `slippage_pct` |
-| Risiko | 1% · maksimal 3 aktif · maksimal 2 searah berkorelasi · stop setelah 3× SL/hari | `risk_pct`, dst. |
+| Risiko | 1% (opsional ikut skor) · maksimal 3 aktif · maksimal 2 searah berkorelasi · stop setelah 3× SL/hari | `risk_pct`, `risk_by_score`, `score_risk_tiers`, … |
 
-Sinyal entry market (`confirm`/`momentum`) yang sudah lebih dari 20 menit tidak dikirim, karena harganya
-sudah basi.
+**Urutan pengecekan dalam satu candle (konservatif):**
+1. SL dicek lebih dulu daripada TP.
+2. Trailing stop baru digeser setelah candle selesai.
+3. Kalau entry dan SL tersentuh di candle yang sama, dihitung kalah.
 
-## 3. Batasan yang tetap ada
+## 4. Batasan yang tetap ada
 
-- Belum ada data area likuidasi, dan berita hanya berupa jadwal rilis (isinya tidak dipahami).
-- Backtest tidak menguji funding/OI/orderbook, batas slot, rem harian, dan filter berita.
-  Pelacakan di backtest memakai candle TF setup, sedangkan live memakai M5.
-- Data Hyperliquid terbatas: M15 sekitar 50 hari, H1 sekitar 185 hari.
-- Win rate menghitung keluar di breakeven sebagai bukan menang.
+- Order limit dianggap terisi begitu harga menyentuh entry. Ini sedikit optimis, dan sengaja dibiarkan.
+- Backtest tidak menguji funding/OI/orderbook, dominance, dan filter berita (tidak ada data historis gratis).
+- Data Hyperliquid terbatas: M15 sekitar 50 hari, H1 sekitar 185 hari. Sampel masih kecil.
 - Hasil masa lalu tidak menjamin hasil ke depan. Ini alat bantu, **bukan saran keuangan**.

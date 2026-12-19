@@ -1,5 +1,5 @@
 """
-SMC CORE v3 — data, struktur pasar, deteksi BREAKOUT, manajemen trade, chart.
+SMC CORE v3.1 — data, struktur pasar, deteksi BREAKOUT, rezim pasar, manajemen trade (fixed/partial/trailing), chart.
 Dipakai bersama oleh scanner.py (live) dan backtest.py: aturan deteksi setup & manajemen trade sama.
 Perbedaan: live melacak pakai candle M5, backtest pakai M15; backtest tidak memakai funding/OI/orderbook/M5.
 """
@@ -246,6 +246,15 @@ def bias(c: Candles, k, by="close"):
     return ev[-1]["dir"] if ev else 0
 
 
+def efficiency_ratio(closes, n):
+    """Kaufman ER: 1 = bergerak lurus (trending), mendekati 0 = bolak-balik (choppy)."""
+    if len(closes) <= n:
+        return 0.0
+    seg = closes[-n - 1:]
+    path = sum(abs(seg[i] - seg[i - 1]) for i in range(1, len(seg)))
+    return abs(seg[-1] - seg[0]) / path if path > 0 else 0.0
+
+
 def session_of(ts_ms, cfg):
     h = dt.datetime.fromtimestamp(ts_ms / 1000, WIB).hour
     for name, (a, b) in cfg["sessions"].items():
@@ -469,6 +478,13 @@ def find_breakout(coin, ltf: Candles, bias_c: Candles, ctx: Candles, cfg):
         if dist_atr > cfg["max_entry_distance_atr"] or (price - entry) / (tp - entry) > 0.5:
             return None
 
+    # ---- Rezim pasar: tren (efficiency ratio H4) & ekspansi volatilitas ----
+    er = efficiency_ratio(h4.c, cfg["regime_er_bars"])
+    base = a[-cfg["regime_vol_bars"]:]
+    vol_ratio = atr_now / (sum(base) / len(base)) if base else 1.0
+    if cfg["use_regime_filter"] and (er < cfg["regime_er_min"] or vol_ratio < cfg["regime_vol_min"]):
+        return None
+
     tf_lbl = "M15" if ltf.tf == MS["15m"] else "H1"
     tags = [f"Breakout {tf_lbl} (vol {bo['vr']:.1f}×)"]
     if fvg:
@@ -486,7 +502,7 @@ def find_breakout(coin, ltf: Candles, bias_c: Candles, ctx: Candles, cfg):
         id=f"{coin}-{'L' if d == 1 else 'S'}-{ltf.t[b]}", coin=coin, dir=d, mode=mode, tf=tf_lbl,
         entry=entry, sl=sl, tp=tp, rr=rr, risk=risk, price=price, atr=atr_now, level=level,
         brk_t=ltf.t[b], lvl_t=ltf.t[bo["lvl_i"]], fvg=fvg, ob_zone=ob_zone, ob_t=ob_t,
-        sweep=sweep, compression=compression, equal=equal, vr=bo["vr"], dist_atr=dist_atr,
+        sweep=sweep, compression=compression, equal=equal, vr=bo["vr"], dist_atr=dist_atr, er=er, vol_ratio=vol_ratio,
         tags=tags, created_t=ltf.t[-1] + ltf.tf,
     )
 
@@ -513,31 +529,48 @@ def new_trade(s, cfg):
               risk=abs(entry - s["sl"]), rr=s["rr"], created_t=s["created_t"], status="pending",
               fill_t=None, exit_t=None, exit=None, result=None, r=None, last_t=s["created_t"] - 1,
               entry_fee=cfg["taker_fee"] if market else cfg["maker_fee"], mode=s["mode"],
-              time_mult=cfg["h1_time_mult"] if s.get("tf") == "H1" else 1)
+              time_mult=cfg["h1_time_mult"] if s.get("tf") == "H1" else 1,
+              exit_mode=cfg["exit_mode"], rem=1.0, realized=0.0, runner=False, peak=None,
+              trail_dist=cfg["trail_atr"] * s["atr"], risk_mult=1.0)
     if market:
         tr.update(status="open", fill_t=s["created_t"])
     return tr
 
 
 def _close(tr, price, t, result, cfg):
-    d = tr["dir"]
+    """Tutup sisa posisi. R bersih = bagian yang sudah direalisasi + sisa posisi − semua fee."""
+    d, rem = tr["dir"], tr.get("rem", 1.0)
     exit_fee = cfg["maker_fee"] if result == "TP" else cfg["taker_fee"]
-    fee_r = (tr.get("entry_fee", cfg["maker_fee"]) + exit_fee) * tr["entry"] / tr["risk"]
-    tr.update(status="closed", exit=price, exit_t=t, result=result,
-              r=round((price - tr["entry"]) * d / tr["risk"] - fee_r, 3))
+    unit = tr["entry"] / tr["risk"]
+    move = (price - tr["entry"]) * d / tr["risk"]
+    r = tr.get("realized", 0.0) + rem * (move - exit_fee * unit) - tr.get("entry_fee", cfg["maker_fee"]) * unit
+    tr.update(status="closed", exit=price, exit_t=t, result=result, r=round(r, 3), rem=0.0)
     return result
+
+
+def _start_runner(tr, peak):
+    d = tr["dir"]
+    tr.update(runner=True, peak=peak)
+    trail = peak - d * tr["trail_dist"]
+    tr["sl"] = max(tr["sl"], tr["entry"], trail) if d == 1 else min(tr["sl"], tr["entry"], trail)
 
 
 def step_trade(tr, t, h, l, c, bar_ms, cfg):
     """
-    Proses satu candle (waktu buka t). Return event: filled / be / TP / SL / BE / TIME / expired / cancelled.
-    Asumsi konservatif: jika SL & TP tersentuh di candle yang sama -> dianggap SL.
+    Proses satu candle (waktu buka t).
+    Event: filled / be / partial / TP / SL / BE / TRAIL / TIME / expired / cancelled.
+    Asumsi konservatif: stop selalu dicek lebih dulu daripada target di candle yang sama,
+    dan trailing stop baru digeser SETELAH candle itu selesai.
+    exit_mode: "fixed"   = tutup semua di TP
+               "partial" = tutup partial_pct di TP, sisanya trailing stop (SL minimal di entry)
+               "trail"   = tanpa TP tetap; setelah +be_at_r mulai trailing stop
     """
-    if tr["status"] == "closed" or tr["status"] in ("expired", "cancelled"):
+    if tr["status"] in ("closed", "expired", "cancelled"):
         return []
     d, ev = tr["dir"], []
     tr["last_t"] = t
     end_t = t + bar_ms
+    mode = tr.get("exit_mode", "fixed")
     if tr["status"] == "pending":
         touched = (l <= tr["entry"]) if d == 1 else (h >= tr["entry"])
         if touched:
@@ -553,28 +586,64 @@ def step_trade(tr, t, h, l, c, bar_ms, cfg):
             tr["status"] = "expired"
             return ["expired"]
         return ev
+
+    fav = h if d == 1 else l
     sl_hit = (l <= tr["sl"]) if d == 1 else (h >= tr["sl"])
-    tp_hit = (h >= tr["tp"]) if d == 1 else (l <= tr["tp"])
-    if sl_hit:
-        ev.append(_close(tr, tr["sl"], end_t, "BE" if tr["status"] == "be" else "SL", cfg))
-    elif tp_hit:
-        ev.append(_close(tr, tr["tp"], end_t, "TP", cfg))
+    if tr.get("runner"):
+        if sl_hit:
+            ev.append(_close(tr, tr["sl"], end_t, "TRAIL", cfg))
+            return ev
+        if (fav - tr["peak"]) * d > 0:
+            _start_runner(tr, fav)              # geser trailing stop mengikuti harga
     else:
-        fav = h if d == 1 else l
-        if tr["status"] == "open" and cfg["be_at_r"] > 0 and (fav - tr["entry"]) * d >= cfg["be_at_r"] * tr["risk"]:
-            tr.update(status="be", sl=tr["entry"])
-            ev.append("be")
-        if end_t - tr["fill_t"] >= cfg["max_trade_min"] * 60_000 * tr.get("time_mult", 1):
-            ev.append(_close(tr, c, end_t, "TIME", cfg))
+        tp_hit = mode != "trail" and ((h >= tr["tp"]) if d == 1 else (l <= tr["tp"]))
+        if sl_hit:
+            ev.append(_close(tr, tr["sl"], end_t, "BE" if tr["status"] == "be" else "SL", cfg))
+            return ev
+        if tp_hit:
+            if mode == "fixed":
+                ev.append(_close(tr, tr["tp"], end_t, "TP", cfg))
+                return ev
+            p = cfg["partial_pct"]
+            unit = tr["entry"] / tr["risk"]
+            tr["realized"] += p * ((tr["tp"] - tr["entry"]) * d / tr["risk"] - cfg["maker_fee"] * unit)
+            tr["rem"] = 1.0 - p
+            tr["status"] = "be"
+            _start_runner(tr, tr["tp"])
+            ev.append("partial")
+        else:
+            be_r = cfg["be_at_r"] if cfg["be_at_r"] > 0 else 1.5
+            reached = (fav - tr["entry"]) * d >= be_r * tr["risk"]
+            if mode == "trail" and reached:
+                tr["status"] = "be"
+                _start_runner(tr, fav)
+                ev.append("be")
+            elif tr["status"] == "open" and cfg["be_at_r"] > 0 and reached:
+                tr.update(status="be", sl=tr["entry"])
+                ev.append("be")
+    if end_t - tr["fill_t"] >= cfg["max_trade_min"] * 60_000 * tr.get("time_mult", 1):
+        ev.append(_close(tr, c, end_t, "TIME", cfg))
     return ev
 
 
-def stats(trades):
-    closed = [t for t in trades if t.get("result") in ("TP", "SL", "BE", "TIME")]
+def risk_mult(score, cfg):
+    """Pengali risiko berdasarkan skor (hanya aktif jika risk_by_score=True)."""
+    if not cfg.get("risk_by_score"):
+        return 1.0
+    mult = 1.0
+    for thr, m in cfg["score_risk_tiers"]:
+        if score >= thr:
+            mult = m
+    return mult
+
+
+def stats(trades, weighted=False):
+    """weighted=True: R dikali risk_mult tiap trade (untuk mode risiko ikut skor)."""
+    closed = [t for t in trades if t.get("result") in ("TP", "SL", "BE", "TIME", "TRAIL")]
     n = len(closed)
     if not n:
         return dict(n=0)
-    rs = [t["r"] for t in closed]
+    rs = [t["r"] * (t.get("risk_mult", 1.0) if weighted else 1.0) for t in closed]
     wins = [r for r in rs if r > 0]
     losses = [r for r in rs if r <= 0]
     eq, peak, dd = 0.0, 0.0, 0.0
@@ -583,10 +652,13 @@ def stats(trades):
         peak = max(peak, eq)
         dd = min(dd, eq - peak)
     gl = -sum(losses)
-    return dict(n=n, win_rate=len(wins) / n * 100, avg_r=sum(rs) / n, total_r=sum(rs),
+    avg = sum(rs) / n
+    sd = (sum((r - avg) ** 2 for r in rs) / (n - 1)) ** 0.5 if n > 1 else 0.0
+    count = lambda k: sum(t["result"] == k for t in closed)
+    return dict(n=n, win_rate=len(wins) / n * 100, avg_r=avg, total_r=sum(rs),
                 pf=(sum(wins) / gl) if gl > 0 else float("inf"), max_dd=dd,
-                tp=sum(t["result"] == "TP" for t in closed), sl=sum(t["result"] == "SL" for t in closed),
-                be=sum(t["result"] == "BE" for t in closed), time=sum(t["result"] == "TIME" for t in closed))
+                t_stat=(avg / (sd / n ** 0.5)) if sd > 0 else 0.0, best=max(rs), worst=min(rs),
+                tp=count("TP"), sl=count("SL"), be=count("BE"), time=count("TIME"), trail=count("TRAIL"))
 
 
 # =============================================================================

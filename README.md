@@ -1,63 +1,75 @@
-# Breakout Scanner v3 — Hyperliquid Perp
+# Breakout Scanner v3.1 — Hyperliquid Perp
 
 Bot sinyal **breakout** (FVG/OB hanya penambah skor) yang:
-- scan tiap 15 menit dan **hanya mengirim setup baru**,
-- **melacak setiap sinyal sampai selesai**: entry terisi → BE → TP/SL/kadaluarsa,
-- mengirim **ringkasan harian** berisi win rate, R, profit factor, dan drawdown,
-- punya **backtest** dengan aturan deteksi setup & manajemen trade yang sama dengan versi live
-  (bedanya: backtest pakai candle M15, tanpa funding/OI/orderbook/konfirmasi M5/batas slot).
+- scan tiap 15 menit dan hanya mengirim setup baru, dengan chart,
+- melacak setiap sinyal sampai selesai: entry terisi → BE → partial/trailing → TP/SL/kadaluarsa,
+- mengirim ringkasan harian berisi win rate, R, profit factor, dan drawdown,
+- punya **backtest portofolio** (semua koin bersamaan, dengan batas risiko) + uji data baru 70/30 + grafik equity.
 
-Aturan lengkap dan perintah versi baru ada di **STRATEGI.md**. Semua angka bisa diatur di **config.py**.
+Strategi lengkap dan perintah versi terbaru ada di **STRATEGI.md**. Semua angka bisa diatur di **config.py**.
 
 ## Isi file
 | File | Fungsi |
 |---|---|
 | `config.py` | Semua pengaturan strategi |
-| `smc_core.py` | Mesin analisa breakout (dipakai live & backtest) |
+| `smc_core.py` | Mesin analisa: breakout, rezim pasar, exit, chart |
 | `scanner.py` | Scanner live + pelacak + Telegram |
-| `backtest.py` | Uji strategi ke data historis |
+| `backtest.py` | Backtest portofolio & mode eksperimen |
 | `requirements.txt` | Library Python |
 | `.github/workflows/scan.yml` | Jadwal scan tiap 15 menit |
 | `.github/workflows/backtest.yml` | Tombol untuk menjalankan backtest |
 | `state/` | Dibuat otomatis: sinyal aktif & `journal.csv` |
 
-## Upgrade dari v2
-1. Di laptop, hapus file lama di Downloads, lalu unduh file baru. Pastikan namanya tanpa `(1)`.
+## Upgrade dari v3
+1. Di laptop, **hapus dulu file lama di folder Downloads**, lalu unduh file baru. Pastikan namanya tanpa `(1)`.
 2. Upload `config.py`, `smc_core.py`, `scanner.py`, `backtest.py`, `STRATEGI.md`, `README.md`. File lama akan tertimpa.
-3. Ganti isi `.github/workflows/backtest.yml` dengan yang baru. `scan.yml` tidak berubah.
-4. Biarkan **SMC Scanner v2** tetap Disabled sampai backtest menemukan pengaturan yang tidak rugi.
+3. Ganti isi `.github/workflows/backtest.yml`. `scan.yml` dan `requirements.txt` tidak berubah.
 
-## Langkah pertama: backtest dulu
-Buka tab **Actions → SMC Backtest → Run workflow**, lalu pilih mode **eksperimen**. Mode ini membandingkan
-M15 vs H1 × 3 cara entry (konfirmasi / momentum / retest) + variasi filter. M15 diuji 45 hari, H1 diuji
-180 hari. Hasilnya masuk Telegram dalam 10–25 menit.
+## Langkah 1 — Eksperimen
+**Actions → SMC Backtest → Run workflow → mode `eksperimen`** (50 hari M15, 20 koin). Hasilnya masuk Telegram
+dalam 10–30 menit. Semua variasi memakai kandidat **M15 + limit di retest**, lalu masing-masing diberi
+satu perbaikan:
 
-Kalau ada variasi bertanda ✅, ubah `setup_tf` dan `entry_mode` di `config.py` sesuai variasi itu.
-Lalu jalankan backtest mode **normal** untuk melihat detailnya, sebelum mengaktifkan scanner lagi.
-File detail per trade ada di bagian **Artifacts** di halaman run tersebut.
+| Variasi | Pertanyaan yang dijawab |
+|---|---|
+| Tanpa batas portofolio vs baseline | Seberapa besar hasil berubah kalau maksimal 3 trade aktif? |
+| Partial 50% + trailing / full trailing | Apakah membiarkan profit berjalan menaikkan R? |
+| Filter rezim | Apakah absen saat pasar choppy mengurangi kerugian? |
+| Risiko ikut skor | Apakah skor tinggi layak diberi risiko lebih besar? |
+| 30 koin | Apakah lebih banyak peluang = lebih banyak profit? |
+| Tanpa breakeven | Apakah BE justru memotong trade pemenang? |
+| Kombinasi | Gabungan beberapa perbaikan |
 
-Cara membaca:
-- **rata2 R** = rata-rata untung/rugi per trade dalam satuan risiko. Di atas +0,15R = bagus.
-- **PF (profit factor)** = total untung ÷ total rugi. Di atas 1,3 = layak diuji lanjut.
-- **DD** = penurunan terdalam (dalam R). Dengan risiko 1%, DD −8R = modal turun sekitar 8%.
-- Kurang dari 30 trade = belum bisa disimpulkan.
+**Cara membaca:**
+- **IS** = 70% data awal (latihan). **OOS** = 30% data akhir (ujian, tidak dipakai untuk memilih).
+- ✅ = positif di IS **dan** OOS. Hanya variasi seperti ini yang layak dipakai.
+- **Keyakinan** (t-statistik): *kuat* (t≥2) = kecil kemungkinan kebetulan · *sedang* · *lemah* = bisa jadi kebetulan.
+- **R/bulan × risiko%** = perkiraan % modal per bulan. Contoh: +10R/bulan dengan risiko 1% ≈ +10%/bulan.
 
-Kalau semua variasi negatif, jangan terus mengutak-atik angka sampai hijau (itu overfitting).
-Lebih baik evaluasi ulang ide strateginya.
+## Langkah 2 — Pasang pengaturan terbaik
+Ubah `config.py` sesuai variasi ✅ yang dipilih. Contohnya, untuk "Filter rezim + partial trailing":
+```
+use_regime_filter=True,
+exit_mode="partial",
+```
+Lalu jalankan backtest mode **normal**. Kamu akan menerima grafik equity dan laporan lengkap
+(per bulan, apakah skor berguna, rincian kelompok, koin terbaik/terburuk).
+
+## Langkah 3 — Paper trade
+Aktifkan lagi workflow **SMC Scanner v2** (Actions → pilih workflow → **Enable workflow**). Selama 2–4 minggu,
+cukup catat sinyalnya tanpa uang sungguhan, lalu bandingkan ringkasan harian dengan hasil backtest.
+Pakai uang sungguhan hanya jika hasil live mendekati backtest, dan mulai dengan risiko kecil.
 
 ## Jadwal & kuota GitHub
-- Repo **private**: jadwal default 14:00–03:59 WIB (sesi London & NY), sekitar 1.700 menit/bulan.
-  Masih masuk kuota gratis 2.000 menit.
-- Repo **public**: menit gratis tak terbatas, jadi boleh scan 24 jam (ganti cron di `scan.yml` jadi
-  `*/15 * * * *`). Token tetap aman di Secrets, tapi kode strategi bisa dilihat orang.
-- Di luar jam scan, sinyal aktif tetap dilacak saat run berikutnya (data M5 24 jam), hanya notifnya telat.
-- Jadwal GitHub kadang telat 5–15 menit.
+- Repo **private**: scan jalan pukul 14:00–03:59 WIB (sesi London & NY), sekitar 1.700 dari 2.000 menit
+  gratis per bulan. Cek durasi run di tab Actions. Kalau lebih dari 1 menit per run, kuotanya bisa habis.
+- Repo **public**: menit gratis tak terbatas, jadi boleh scan 24 jam (ganti cron jadi `*/15 * * * *`).
+- Backtest eksperimen memakai sekitar 10–30 menit per run.
 
 ## Kalau ada error
-- **Push gagal / "Permission denied"**: Settings → Actions → General → Workflow permissions →
-  pilih **Read and write permissions** → Save.
-- Error lain: buka run yang merah → **scan** → screenshot bagian merah.
+- **Push gagal / "Permission denied"**: Settings → Actions → General → Workflow permissions → **Read and write** → Save.
+- Error lain: buka run yang merah → klik job-nya → screenshot bagian merah.
 
 ## Penting
-Bukan saran keuangan. Jalankan paper trade minimal 2–4 minggu, lalu bandingkan ringkasan harian
-dengan hasil backtest. Kalau hasil live jauh lebih buruk, berhenti dan evaluasi dulu.
+Bukan saran keuangan. Data uji masih terbatas (M15 sekitar 50 hari). Hasil backtest yang bagus belum
+menjamin hasil live. Paper trade dulu.

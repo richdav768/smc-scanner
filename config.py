@@ -1,5 +1,5 @@
 """
-KONFIGURASI SCANNER v3 — BREAKOUT
+KONFIGURASI SCANNER v3.1 — BREAKOUT
 ==========================
 Semua aturan strategi bisa diubah di sini tanpa menyentuh kode lain.
 Penjelasan tiap aturan ada di STRATEGI.md.
@@ -19,9 +19,9 @@ CONFIG = dict(
 
     # ---------------- Strategi BREAKOUT (pemicu utama sinyal) ----------------
     setup_tf="15m",              # "15m" (bias H1) atau "1h" (bias H4)
-    entry_mode="confirm",        # "confirm"  = tunggu retest level lalu candle close menolak → entry market
+    entry_mode="retest",         # "retest"   = pasang limit di level yang ditembus (satu-satunya yg ✅ di eksperimen v3)
+                                 # "confirm"  = tunggu retest level lalu candle close menolak → entry market
                                  # "momentum" = entry market saat candle breakout close
-                                 # "retest"   = pasang limit di level yang ditembus
     brk_lookback=48,             # level = high/low tertinggi/terendah 48 candle sebelumnya (range)
     brk_level_age=6,             # level minimal terbentuk 6 candle sebelum breakout
     brk_min_atr=1.2,             # candle breakout minimal 1.2x ATR (displacement)
@@ -41,6 +41,13 @@ CONFIG = dict(
     fvg_min_atr=0.10,            # FVG yang ditinggalkan candle breakout
     compression_atr=5.0,         # range sebelum breakout <= 5x ATR = kompresi (bonus)
 
+    # ---------------- Filter rezim pasar ----------------
+    use_regime_filter=False,     # True = hanya trading saat pasar trending & volatilitas mengembang
+    regime_er_bars=20,           # efficiency ratio dihitung dari 20 candle H4 (~3,3 hari)
+    regime_er_min=0.30,          # ER >= 0.30 = cukup trending (0 = choppy, 1 = lurus)
+    regime_vol_bars=200,
+    regime_vol_min=1.0,          # ATR sekarang >= rata-rata ATR 200 candle = volatilitas mengembang
+
     # ---------------- Konteks HTF ----------------
     pd_range_h4_bars=42,         # range H4 = high-low 7 hari terakhir
     block_htf_obstacle=True,     # tolak jika ada level kuat (PDH/PDL, swing H4) menghalangi sebelum TP
@@ -54,6 +61,11 @@ CONFIG = dict(
     max_rr=6.0,                  # target dibatasi maksimal 6R (level yang terlalu jauh jarang tercapai)
     entry_expiry_min=240,        # limit order batal jika tidak terisi dalam 4 jam (setup M15)
     be_at_r=1.5,                 # geser SL ke entry (breakeven) saat profit +1.5R. 0 = nonaktif
+    exit_mode="fixed",           # "fixed" = tutup semua di TP
+                                 # "partial" = tutup sebagian di TP, sisanya ikut trailing stop
+                                 # "trail" = tanpa TP tetap, trailing stop mulai setelah +be_at_r
+    partial_pct=0.5,             # porsi yang ditutup di TP pada mode partial (50%)
+    trail_atr=1.5,               # jarak trailing stop = 1.5x ATR (TF setup) dari harga terbaik
     max_trade_min=1440,          # tutup paksa trade yang berjalan > 24 jam (setup M15)
     h1_time_mult=3,              # setup H1: batas waktu limit & trade dikali 3 (12 jam / 72 jam)
     slippage_pct=0.03,           # perkiraan slippage entry market (%)
@@ -78,6 +90,8 @@ CONFIG = dict(
     # ---------------- Manajemen risiko ----------------
     equity_usd=0,                # isi modalmu (USD) agar ukuran posisi dihitung. 0 = tampilkan % saja
     risk_pct=1.0,                # risiko per trade (% modal)
+    risk_by_score=False,         # True = risiko mengikuti skor (aktifkan hanya jika backtest membuktikan)
+    score_risk_tiers=[(0, 0.5), (5.5, 1.0), (7.0, 1.5)],  # skor <5.5: 0.5x · 5.5-7: 1x · >=7: 1.5x risiko
     max_open_signals=3,          # maksimal sinyal aktif sekaligus
     max_same_dir_correlated=2,   # maksimal sinyal searah pada koin yang berkorelasi tinggi ke BTC
     daily_max_losses=3,          # setelah 3x SL dalam sehari (WIB), sinyal baru dihentikan sampai besok

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-SCANNER v3 (BREAKOUT) — live
+SCANNER v3.1 (BREAKOUT) — live
 =====================
 Dijalankan tiap 15 menit (GitHub Actions). Setiap run:
   1. Melacak sinyal yang masih aktif: entry terisi? geser SL ke BE? kena TP/SL? kadaluarsa?
@@ -42,7 +42,7 @@ BULAN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "
 SIDE = {1: "LONG 🟢", -1: "SHORT 🔴"}
 LBL = {1: "🟢", -1: "🔴", 0: "⚪"}
 JOURNAL_COLS = ["id", "coin", "side", "entry", "sl", "tp", "rr_plan", "created_wib", "fill_wib", "exit_wib",
-                "exit", "result", "r", "score", "session", "setup"]
+                "exit", "result", "r", "risk_mult", "score", "session", "setup"]
 
 
 # -----------------------------------------------------------------------------
@@ -80,6 +80,11 @@ def journal_rows():
 
 def journal_add(tr):
     os.makedirs(STATE_DIR, exist_ok=True)
+    if os.path.exists(JOURNAL):                 # header versi lama → arsipkan
+        with open(JOURNAL) as f:
+            head = f.readline().strip().split(",")
+        if head != JOURNAL_COLS:
+            os.replace(JOURNAL, JOURNAL.replace(".csv", f"_lama_{int(time.time())}.csv"))
     new = not os.path.exists(JOURNAL)
     with open(JOURNAL, "a", newline="") as f:
         w = csv.DictWriter(f, fieldnames=JOURNAL_COLS)
@@ -91,7 +96,8 @@ def journal_add(tr):
             created_wib=fmt_wib(tr["created_t"]), fill_wib=fmt_wib(tr.get("fill_t")),
             exit_wib=fmt_wib(tr.get("exit_t") or tr.get("last_t")), exit=core.fp(tr["exit"]) if tr.get("exit") else "",
             result=tr.get("result") or tr["status"].upper(), r="" if tr.get("r") is None else tr["r"],
-            score=tr.get("score", ""), session=tr.get("session", ""), setup=tr.get("setup", "")))
+            risk_mult=tr.get("risk_mult", 1.0), score=tr.get("score", ""), session=tr.get("session", ""),
+            setup=tr.get("setup", "")))
 
 
 # -----------------------------------------------------------------------------
@@ -102,6 +108,19 @@ class Notifier:
         self.token = os.getenv("TELEGRAM_BOT_TOKEN")
         self.chat = os.getenv("TELEGRAM_CHAT_ID")
         self.enabled = enabled and self.token and self.chat
+
+    @staticmethod
+    def _chunks(text, limit=3900):
+        """Telegram membatasi 4096 karakter per pesan: potong per baris."""
+        parts, cur = [], ""
+        for line in text.split("\n"):
+            if len(cur) + len(line) + 1 > limit and cur:
+                parts.append(cur)
+                cur = ""
+            cur += line + "\n"
+        if cur.strip():
+            parts.append(cur)
+        return parts
 
     def send(self, text, photo=None):
         print("\n" + text.replace("<b>", "").replace("</b>", "").replace("<i>", "").replace("</i>", ""))
@@ -114,8 +133,9 @@ class Notifier:
                     requests.post(f"{base}/sendPhoto", data={"chat_id": self.chat, "caption": text,
                                                              "parse_mode": "HTML"}, files={"photo": f}, timeout=30)
             else:
-                requests.post(f"{base}/sendMessage", data={"chat_id": self.chat, "text": text, "parse_mode": "HTML",
-                                                           "disable_web_page_preview": True}, timeout=30)
+                for part in self._chunks(text):
+                    requests.post(f"{base}/sendMessage", data={"chat_id": self.chat, "text": part, "parse_mode": "HTML",
+                                                               "disable_web_page_preview": True}, timeout=30)
         except requests.RequestException as ex:
             print(f"[telegram] gagal: {ex}")
 
@@ -170,7 +190,9 @@ def fear_greed():
 # -----------------------------------------------------------------------------
 EVENT_TXT = {
     "filled": "🔔 Entry terisi di {entry}",
-    "be": "🛡️ Sudah +{be}R → geser SL ke entry (breakeven)",
+    "be": "🛡️ Sudah +{be}R → SL digeser ke entry (breakeven){trail_txt}",
+    "partial": "💰 TP kena → ambil {pp}% posisi · sisa {rp}% diikuti trailing stop (SL kini {sl})",
+    "TRAIL": "🏁 Sisa posisi keluar di trailing stop {exit} · total <b>{r:+.2f}R</b>",
     "TP": "✅ TP kena · <b>{r:+.2f}R</b>",
     "SL": "❌ SL kena · <b>{r:+.2f}R</b>",
     "BE": "➖ Keluar di breakeven · {r:+.2f}R",
@@ -192,7 +214,10 @@ def track(st, client, cfg, notifier, now_ms):
             if t < tr["created_t"] or t <= tr["last_t"]:
                 continue
             for ev in core.step_trade(tr, t, m5.h[i], m5.l[i], m5.c[i], m5.tf, cfg):
-                txt = EVENT_TXT[ev].format(entry=core.fp(tr["entry"]), be=cfg["be_at_r"], r=tr.get("r") or 0,
+                txt = EVENT_TXT[ev].format(entry=core.fp(tr["entry"]), be=cfg["be_at_r"] or 1.5, r=tr.get("r") or 0,
+                                           pp=int(cfg["partial_pct"] * 100), rp=int(100 - cfg["partial_pct"] * 100),
+                                           sl=core.fp(tr["sl"]),
+                                           trail_txt=" & trailing stop aktif" if tr.get("runner") else "",
                                            h=cfg["max_trade_min"] * tr.get("time_mult", 1) // 60,
                                            exit=core.fp(tr.get("exit") or 0),
                                            exp=cfg["entry_expiry_min"] * tr.get("time_mult", 1) // 60)
@@ -259,6 +284,8 @@ def extra_score(s, cfg):
 # -----------------------------------------------------------------------------
 def sizing(s, info, cfg):
     sl_frac = s["risk"] / s["entry"]
+    rp = cfg["risk_pct"] * core.risk_mult(s.get("score", 0), cfg)   # risiko bisa mengikuti skor
+    cfg = dict(cfg, risk_pct=rp)
     eff = (cfg["risk_pct"] / 100) / sl_frac
     mm = 1 / (2 * max(info["max_lev"], 1))
     safe = max(1, min(int(1 / (1.5 * sl_frac + mm)), info["max_lev"]))
@@ -292,7 +319,11 @@ def signal_text(s, info, btc, cfg, news):
         f"📍 Entry <b>{core.fp(s['entry'])}</b>" + (" (market)" if s["mode"] != "retest" else " (limit)")
         + f" · harga kini {core.fp(s['price'])}",
         f"🛑 SL {core.fp(s['sl'])} (−{sl_pct:.2f}%)",
-        f"🎯 TP {core.fp(s['tp'])} (+{tp_pct:.2f}%) · <b>RR 1:{s['rr']:.1f}</b>",
+        (f"🎯 TP {core.fp(s['tp'])} (+{tp_pct:.2f}%) · <b>RR 1:{s['rr']:.1f}</b>" if cfg["exit_mode"] == "fixed" else
+         f"🎯 TP {core.fp(s['tp'])} (+{tp_pct:.2f}%, RR 1:{s['rr']:.1f}) → ambil {int(cfg['partial_pct'] * 100)}%, "
+         f"sisa trailing {cfg['trail_atr']:g}×ATR" if cfg["exit_mode"] == "partial" else
+         f"🎯 Tanpa TP tetap · trailing {cfg['trail_atr']:g}×ATR mulai +{cfg['be_at_r'] or 1.5:g}R "
+         f"(acuan likuiditas {core.fp(s['tp'])}, RR 1:{s['rr']:.1f})"),
         f"📌 {status} · " + (exp_txt or f"limit berlaku s/d {exp:%H:%M} WIB"),
         sizing(s, info, cfg),
     ]
@@ -324,7 +355,8 @@ def signal_text(s, info, btc, cfg, news):
 # Ringkasan harian
 # -----------------------------------------------------------------------------
 def fmt_stats(title, rows):
-    trades = [dict(result=r["result"], r=float(r["r"])) for r in rows if r["r"] not in ("", None)]
+    trades = [dict(result=r["result"], r=float(r["r"]) * float(r.get("risk_mult") or 1))
+              for r in rows if r["r"] not in ("", None)]
     s = core.stats(trades)
     if not s["n"]:
         return f"{title}: belum ada trade selesai"
@@ -488,7 +520,8 @@ def run(demo=False, telegram=True, now_ms=None, client=None, cfg=None):
         png = core.chart(s, s["ltf"], os.path.join(OUT_DIR, f"{wib(now_ms):%Y%m%d_%H%M}_{s['coin']}.png"))
         notifier.send(signal_text(s, info, btc, cfg, news), png)
         tr = core.new_trade(s, cfg)
-        tr.update(score=round(s["score"], 2), session=session, setup="+".join(s["tags"]), corr=round(s["corr"], 2))
+        tr.update(score=round(s["score"], 2), session=session, setup="+".join(s["tags"]), corr=round(s["corr"], 2),
+                  risk_mult=core.risk_mult(s["score"], cfg))
         st["signals"][s["id"]] = tr
         st["seen"][s["id"]] = now_ms
     st["seen"] = {k: v for k, v in st["seen"].items() if now_ms - v <= 7 * 86_400_000}
