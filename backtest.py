@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-BACKTEST v3.1 — strategi BREAKOUT, simulasi PORTOFOLIO
+BACKTEST v3.2 — strategi BREAKOUT, simulasi PORTOFOLIO
 ======================================================
 Menguji aturan yang sama dengan scanner live (smc_core.find_breakout + step_trade), candle demi candle,
 tanpa melihat masa depan, dan SEMUA KOIN BERSAMAAN seperti di live:
@@ -156,9 +156,11 @@ def simulate(data, cfg, portfolio=True):
                 + 0.6 * (rs * d > 0)
             if score < cfg["min_score"] + (1 if strict else 0):
                 continue
-            cands.append((score, coin, s, corr, h_ok))
+            # v3.2: grade (tanpa funding/OI/dominance karena data historisnya tidak tersedia)
+            g, _ = core.grade(dict(s, score=score, corr=corr, btc_h1_ok=h_ok, notes=[]), cfg)
+            cands.append((score, coin, s, corr, h_ok, g))
         cands.sort(key=lambda x: x[0], reverse=True)
-        for score, coin, s, corr, h_ok in cands:
+        for score, coin, s, corr, h_ok, g in cands:
             if portfolio:
                 if len(open_tr) >= cfg["max_open_signals"]:
                     break
@@ -168,7 +170,7 @@ def simulate(data, cfg, portfolio=True):
             tr = core.new_trade(s, cfg)
             tr.update(score=round(score, 2), session=sess, setup="+".join(s["tags"]), corr=round(corr, 2),
                       risk_mult=core.risk_mult(score, cfg), btc_ok=h_ok, er=round(s["er"], 2),
-                      vol_ratio=round(s["vol_ratio"], 2))
+                      vol_ratio=round(s["vol_ratio"], 2), grade=g)
             open_tr[coin] = tr
             seen.add(s["id"])
     done += list(open_tr.values())
@@ -219,7 +221,7 @@ def run_experiments(data, base_cfg, days):
     ref = rows[0]
     ranked = sorted(rows[1:], key=lambda r: r[1]["is_"].get("avg_r", -9) if r[1]["is_"].get("n", 0) >= 20 else -9,
                     reverse=True)
-    out = [f"<b>🔬 EKSPERIMEN v3.1 — M15 {days} hari · simulasi portofolio</b>",
+    out = [f"<b>🔬 EKSPERIMEN v3.2 — M15 {days} hari · simulasi portofolio</b>",
            f"IS = {IS_FRACTION:.0%} data awal (latihan) · OOS = {1 - IS_FRACTION:.0%} data akhir (ujian).",
            "Diurutkan dari rata-rata R di IS. ✅ = positif di IS DAN OOS (OOS ≥ 10 trade).", ""]
     for name, sm, _ in [ref] + ranked:
@@ -283,7 +285,7 @@ def full_report(trades, span, cfg, n_coins, demo, t0):
     a, i, o, done = sm["all"], sm["is_"], sm["oos"], sm["done"]
     w = bool(cfg.get("risk_by_score"))
     R = lambda t: t["r"] * (t.get("risk_mult", 1.0) if w else 1.0)
-    lines = [f"<b>🧪 BACKTEST v3.1 — {cfg['setup_tf']} · entry {cfg['entry_mode']} · exit {cfg['exit_mode']} · "
+    lines = [f"<b>🧪 BACKTEST v3.2 — {cfg['setup_tf']} · entry {cfg['entry_mode']} · exit {cfg['exit_mode']} · "
              f"{sm['days']:.0f} hari · {n_coins} koin{' (DEMO)' if demo else ''}</b>",
              "Simulasi portofolio (maks slot, korelasi, rem harian)" + (" · R tertimbang skor" if w else ""), "",
              fmt_line("Total", a)]
@@ -310,6 +312,16 @@ def full_report(trades, span, cfg, n_coins, demo, t0):
             if grp:
                 lines.append(f"  {name} ({grp[0]['score']:.1f}–{grp[-1]['score']:.1f}): {len(grp)} trade · "
                              f"{sum(t['r'] for t in grp) / len(grp):+.2f}R")
+        # v3.2: grade
+        lines.append("")
+        lines.append("<b>Apakah grade berguna?</b> (tanpa funding/OI/dominance)")
+        for g in core.GRADES:
+            grp = [t for t in done if t.get("grade") == g]
+            if grp:
+                lines.append(f"  Grade {g}: {len(grp)} trade · win {sum(R(t) > 0 for t in grp) / len(grp) * 100:.0f}% · "
+                             f"rata2 {sum(R(t) for t in grp) / len(grp):+.2f}R · total {sum(R(t) for t in grp):+.1f}R")
+            else:
+                lines.append(f"  Grade {g}: belum ada trade")
         # kelompok
         groups = defaultdict(list)
         for t in done:
@@ -391,14 +403,14 @@ def main():
         wr = csv.writer(f)
         wr.writerow(["coin", "side", "mode", "exit_mode", "created_wib", "fill_wib", "exit_wib", "entry", "sl", "tp",
                      "rr_plan", "result", "r", "risk_mult", "score", "session", "corr", "btc_searah", "er",
-                     "vol_ratio", "setup"])
+                     "vol_ratio", "setup", "grade"])
         for t in sorted(trades, key=lambda x: x["created_t"]):
             wr.writerow([t["coin"], "LONG" if t["dir"] == 1 else "SHORT", t["mode"], t["exit_mode"],
                          fmt_wib(t["created_t"]), fmt_wib(t.get("fill_t")), fmt_wib(t.get("exit_t")),
                          core.fp(t["entry"]), core.fp(t["sl0"]), core.fp(t["tp"]), f"{t['rr']:.2f}",
                          t.get("result") or t["status"].upper(), "" if t.get("r") is None else t["r"],
                          t["risk_mult"], t["score"], t["session"], t["corr"], t["btc_ok"], t["er"], t["vol_ratio"],
-                         t["setup"]])
+                         t["setup"], t.get("grade", "")])
     text, sm = full_report(trades, span, cfg, min(len(data["coins"]), cfg["top_n_by_volume"]), a.demo, t0)
     with open(os.path.join(OUT_DIR, "backtest_report.txt"), "w") as f:
         f.write(text.replace("<b>", "").replace("</b>", "").replace("<i>", "").replace("</i>", ""))

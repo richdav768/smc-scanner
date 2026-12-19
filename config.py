@@ -1,5 +1,5 @@
 """
-KONFIGURASI SCANNER v3.1 — BREAKOUT
+KONFIGURASI SCANNER v3.2 — BREAKOUT
 ==========================
 Semua aturan strategi bisa diubah di sini tanpa menyentuh kode lain.
 Penjelasan tiap aturan ada di STRATEGI.md.
@@ -61,7 +61,7 @@ CONFIG = dict(
     max_rr=6.0,                  # target dibatasi maksimal 6R (level yang terlalu jauh jarang tercapai)
     entry_expiry_min=240,        # limit order batal jika tidak terisi dalam 4 jam (setup M15)
     be_at_r=1.5,                 # geser SL ke entry (breakeven) saat profit +1.5R. 0 = nonaktif
-    exit_mode="partial",           # "fixed" = tutup semua di TP
+    exit_mode="partial",         # "fixed" = tutup semua di TP
                                  # "partial" = tutup sebagian di TP, sisanya ikut trailing stop
                                  # "trail" = tanpa TP tetap, trailing stop mulai setelah +be_at_r
     partial_pct=0.5,             # porsi yang ditutup di TP pada mode partial (50%)
@@ -102,5 +102,13 @@ CONFIG = dict(
 
     # ---------------- Lain-lain ----------------
     min_score=4.5,               # skor minimal agar sinyal dikirim
+
+    # ---------------- Grade sinyal (A / AA / AAA) — v3.2 ----------------
+    # Grade hanya LABEL kualitas. Tidak mengubah sinyal mana yang dikirim (itu tetap min_score & filter).
+    grade_aa_score=5.5,          # skor akhir >= 5.5 → AA
+    grade_aaa_score=7.0,         # skor akhir >= 7.0 → kandidat AAA
+    grade_aaa_min_confluence=2,  # AAA wajib punya >= 2 konfluensi (FVG / OB / Sweep / Kompresi / Equal)
+    grade_btc_corr_cap=0.5,      # melawan bias BTC & korelasi >= 0.5 → grade maksimal A
+    analysis_text=True,          # True = kirim paragraf analisis & alasan entry di bawah setiap sinyal
     request_pause=0.35,          # jeda antar request API
 )

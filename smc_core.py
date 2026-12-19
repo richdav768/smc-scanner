@@ -1,5 +1,5 @@
 """
-SMC CORE v3.1 — data, struktur pasar, deteksi BREAKOUT, rezim pasar, manajemen trade (fixed/partial/trailing), chart.
+SMC CORE v3.2 — data, struktur pasar, deteksi BREAKOUT, rezim pasar, manajemen trade (fixed/partial/trailing), chart, grade A/AA/AAA.
 Dipakai bersama oleh scanner.py (live) dan backtest.py: aturan deteksi setup & manajemen trade sama.
 Perbedaan: live melacak pakai candle M5, backtest pakai M15; backtest tidak memakai funding/OI/orderbook/M5.
 """
@@ -329,7 +329,8 @@ def _breakout_at(c: Candles, a, b, cfg):
         return None
     if b - lvl_i < cfg["brk_level_age"]:          # level harus sudah terbentuk cukup lama
         return None
-    return dict(d=d, level=level, b=b, lvl_i=lvl_i, hi=hi, lo=lo, vr=vr)
+    return dict(d=d, level=level, b=b, lvl_i=lvl_i, hi=hi, lo=lo, vr=vr,
+                rng_atr=rng / atr_b if atr_b else 0.0, body_pct=body / rng * 100 if rng else 0.0)
 
 
 def find_breakout(coin, ltf: Candles, bias_c: Candles, ctx: Candles, cfg):
@@ -356,7 +357,8 @@ def find_breakout(coin, ltf: Candles, bias_c: Candles, ctx: Candles, cfg):
     atr_now = a[-1]
 
     # Bias timeframe besar harus searah
-    if cfg["require_htf_bias"] and bias(bias_c, k, cfg["breakout_by"]) != d:
+    htf_bias = bias(bias_c, k, cfg["breakout_by"])
+    if cfg["require_htf_bias"] and htf_bias != d:
         return None
     # Breakout gagal: ada close kembali jauh ke dalam range
     for j in range(b + 1, n):
@@ -432,7 +434,8 @@ def find_breakout(coin, ltf: Candles, bias_c: Candles, ctx: Candles, cfg):
             sweep = ltf.h[jmax] > p and ltf.c[jmax] < p
     compression = (bo["hi"] - bo["lo"]) <= cfg["compression_atr"] * a[b - 1]
     side = ltf.h[b - N:b] if d == 1 else ltf.l[b - N:b]
-    equal = sum(abs(x - level) <= 0.15 * a[b - 1] for x in side) >= 2
+    equal_n = sum(abs(x - level) <= 0.15 * a[b - 1] for x in side)
+    equal = equal_n >= 2
 
     # ---- Target likuiditas + rintangan HTF ----
     h4 = ctx.resample(MS["4h"])
@@ -441,7 +444,8 @@ def find_breakout(coin, ltf: Candles, bias_c: Candles, ctx: Candles, cfg):
     sh, sl_ = swings(ltf, k)
     strong, minor = set(), set()
     rng_h4 = h4.slice(max(0, len(h4) - cfg["pd_range_h4_bars"]), len(h4))
-    minor.add(level + d * (bo["hi"] - bo["lo"]))          # measured move
+    measured = level + d * (bo["hi"] - bo["lo"])
+    minor.add(measured)                                   # measured move
     if d == 1:
         minor.update(ltf.h[i] for i in sh)
         strong.update(h4.h[i] for i in h4_sh)
@@ -458,11 +462,13 @@ def find_breakout(coin, ltf: Candles, bias_c: Candles, ctx: Candles, cfg):
     fee_r = ((cfg["taker_fee"] if market else cfg["maker_fee"]) + cfg["maker_fee"]) * entry / risk
     levels = sorted((x for x in strong | minor if (x - entry) * d > 0), key=lambda x: (x - entry) * d)
     tp = rr = None
+    tp_src = None
     for lv in levels:
         t = lv - d * 0.05 * atr_now
         r = (t - entry) * d / risk - fee_r
         if r >= cfg["min_rr"]:
             tp, rr = t, r
+            tp_src = "htf" if lv in strong else "measured" if lv == measured else "swing"
             break
         if cfg["block_htf_obstacle"] and lv in strong and (lv - entry) * d > 0.5 * risk:
             return None
@@ -471,6 +477,7 @@ def find_breakout(coin, ltf: Candles, bias_c: Candles, ctx: Candles, cfg):
     if rr > cfg["max_rr"]:                       # batasi target yang terlalu jauh
         rr = cfg["max_rr"]
         tp = entry + d * (rr + fee_r) * risk
+        tp_src = "cap"
 
     price = ltf.c[-1]
     dist_atr = max(0.0, (price - entry) * d / atr_now)
@@ -504,6 +511,11 @@ def find_breakout(coin, ltf: Candles, bias_c: Candles, ctx: Candles, cfg):
         brk_t=ltf.t[b], lvl_t=ltf.t[bo["lvl_i"]], fvg=fvg, ob_zone=ob_zone, ob_t=ob_t,
         sweep=sweep, compression=compression, equal=equal, vr=bo["vr"], dist_atr=dist_atr, er=er, vol_ratio=vol_ratio,
         tags=tags, created_t=ltf.t[-1] + ltf.tf,
+        # --- data tambahan untuk grade & paragraf analisis (v3.2, tidak mengubah logika sinyal) ---
+        range_hi=bo["hi"], range_lo=bo["lo"], range_atr=(bo["hi"] - bo["lo"]) / a[b - 1] if a[b - 1] else 0.0,
+        brk_rng_atr=bo["rng_atr"], brk_body_pct=bo["body_pct"], level_age_bars=b - bo["lvl_i"],
+        bars_since_brk=n - 1 - b, equal_n=equal_n, htf_bias=htf_bias, tp_src=tp_src, fee_r=fee_r,
+        tf_ms=ltf.tf,
     )
 
 
@@ -516,6 +528,61 @@ def base_score(s):
             + 0.5 * s["equal"]
             + 0.5 * min(max(s["vr"] - 1, 0), 1)
             - 0.3 * s["dist_atr"])
+
+
+# =============================================================================
+# GRADE SINYAL (A / AA / AAA) — v3.2
+# Grade = label kualitas untuk sinyal yang SUDAH lolos semua filter. Tidak mengubah sinyal mana yang dikirim.
+# =============================================================================
+GRADES = ("A", "AA", "AAA")
+
+
+def confluences(s):
+    """Konfluensi SMC yang ada pada setup (penambah skor, bukan pemicu)."""
+    return [name for name, ok in (("FVG", s.get("fvg")), ("OB", s.get("ob_zone")), ("Sweep", s.get("sweep")),
+                                  ("Kompresi", s.get("compression")), ("Equal " + ("highs" if s["dir"] == 1 else "lows"),
+                                                                        s.get("equal"))) if ok]
+
+
+def grade(s, cfg):
+    """
+    Mengembalikan (grade, alasan[]).
+      AAA : skor >= grade_aaa_score, >= grade_aaa_min_confluence konfluensi, searah BTC, tanpa peringatan
+      AA  : skor >= grade_aa_score
+      A   : lolos semua filter & skor minimal, tapi kualitasnya standar
+    Batas atas:
+      - melawan bias BTC dengan korelasi tinggi → maksimal A
+      - ada peringatan (funding crowded / dominance melawan) → maksimal AA
+    """
+    sc = s.get("score", 0.0)
+    conf = confluences(s)
+    notes = s.get("notes") or []
+    btc_ok = s["coin"] == "BTC" or s.get("btc_h1_ok", True)
+    corr = s.get("corr", 0.0) or 0.0
+    aa, aaa, need = cfg["grade_aa_score"], cfg["grade_aaa_score"], cfg["grade_aaa_min_confluence"]
+
+    g = "AAA" if sc >= aaa else "AA" if sc >= aa else "A"
+    num = lambda x, nd=1: f"{x:.{nd}f}".replace(".", ",")
+    why = [f"skor {num(sc)} ({'≥' if sc >= aa else '<'} {num(aa)} untuk AA, {'≥' if sc >= aaa else '<'} {num(aaa)} untuk AAA)"]
+    if g == "AAA" and len(conf) < need:
+        g = "AA"
+        why.append(f"konfluensi baru {len(conf)} dari minimal {need} untuk AAA")
+    if g == "AAA" and not btc_ok:
+        g = "AA"
+        why.append("tidak searah bias BTC, jadi tidak bisa AAA")
+    if g == "AAA" and notes:
+        g = "AA"
+        why.append("ada peringatan (lihat ⚠️), jadi tidak bisa AAA")
+    if not btc_ok and corr >= cfg["grade_btc_corr_cap"] and g != "A":
+        g = "A"
+        why.append(f"melawan bias BTC padahal korelasinya tinggi ({num(corr, 2)}), jadi dibatasi A")
+    if g == "AAA":
+        why.append(f"{len(conf)} konfluensi ({', '.join(conf)}), searah BTC, tanpa peringatan")
+    elif conf:
+        why.append("konfluensi: " + ", ".join(conf))
+    else:
+        why.append("tanpa konfluensi tambahan (murni breakout + tren)")
+    return g, why
 
 
 # =============================================================================

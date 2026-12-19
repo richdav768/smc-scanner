@@ -1,7 +1,8 @@
-# Breakout Scanner v3.1 — Hyperliquid Perp
+# Breakout Scanner v3.2 — Hyperliquid Perp
 
 Bot sinyal **breakout** (FVG/OB hanya penambah skor) yang:
 - scan tiap 15 menit dan hanya mengirim setup baru, dengan chart,
+- memberi setiap sinyal **grade A / AA / AAA** dan **1 paragraf analisis** (inti kenapa layak entry),
 - melacak setiap sinyal sampai selesai: entry terisi → BE → partial/trailing → TP/SL/kadaluarsa,
 - mengirim ringkasan harian berisi win rate, R, profit factor, dan drawdown,
 - punya **backtest portofolio** (semua koin bersamaan, dengan batas risiko) + uji data baru 70/30 + grafik equity.
@@ -18,9 +19,20 @@ Strategi lengkap dan perintah versi terbaru ada di **STRATEGI.md**. Semua angka 
 | `requirements.txt` | Library Python |
 | `.github/workflows/scan.yml` | Jadwal scan tiap 15 menit |
 | `.github/workflows/backtest.yml` | Tombol untuk menjalankan backtest |
-| `state/` | Dibuat otomatis: sinyal aktif & `journal.csv` |
+| `state/` | Dibuat otomatis: sinyal aktif, `journal.csv`, dan `grades.csv` (v3.2) |
 
-## Upgrade dari v3
+## Upgrade dari v3.1 ke v3.2 (grade + analisis)
+1. Di laptop, hapus dulu file lama di folder Downloads, lalu unduh file baru. Pastikan namanya tanpa `(1)`.
+2. Di GitHub, upload `config.py`, `smc_core.py`, `scanner.py`, `backtest.py`, `STRATEGI.md`, `README.md`
+   ke halaman utama repo (bukan ke folder). File lama akan tertimpa.
+3. **Jangan ubah** folder `.github/workflows`, `requirements.txt`, dan folder `state/`.
+4. `config.py` v3.2 sudah memakai `exit_mode="partial"` (pengaturan yang kamu pilih). Kalau kamu pernah mengubah
+   angka lain di `config.py` GitHub, ubah lagi angka itu setelah upload.
+5. Tes: **Actions → SMC Scanner v2 → Run workflow**. Harus centang hijau. Grade & analisis baru terlihat saat ada sinyal.
+
+Detail grade dan isi paragraf analisis ada di **STRATEGI.md bagian 4**.
+
+## Upgrade dari v3 (lama)
 1. Di laptop, **hapus dulu file lama di folder Downloads**, lalu unduh file baru. Pastikan namanya tanpa `(1)`.
 2. Upload `config.py`, `smc_core.py`, `scanner.py`, `backtest.py`, `STRATEGI.md`, `README.md`. File lama akan tertimpa.
 3. Ganti isi `.github/workflows/backtest.yml`. `scan.yml` dan `requirements.txt` tidak berubah.
@@ -61,6 +73,9 @@ cukup catat sinyalnya tanpa uang sungguhan, lalu bandingkan ringkasan harian den
 Pakai uang sungguhan hanya jika hasil live mendekati backtest, dan mulai dengan risiko kecil.
 
 ## Jadwal & kuota GitHub
+- Jadwal bawaan GitHub (`schedule:`) ternyata tidak jalan di repo ini, jadi scan dipicu dari **cron-job.org**
+  tiap 15 menit pukul 14:00–03:45 WIB lewat API `workflow_dispatch`. Token GitHub-nya berlaku 1 tahun:
+  perpanjang sebelum habis.
 - Repo **private**: scan jalan pukul 14:00–03:59 WIB (sesi London & NY), sekitar 1.700 dari 2.000 menit
   gratis per bulan. Cek durasi run di tab Actions. Kalau lebih dari 1 menit per run, kuotanya bisa habis.
 - Repo **public**: menit gratis tak terbatas, jadi boleh scan 24 jam (ganti cron jadi `*/15 * * * *`).

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-SCANNER v3.1 (BREAKOUT) — live
+SCANNER v3.2 (BREAKOUT) — live
 =====================
 Dijalankan tiap 15 menit (GitHub Actions). Setiap run:
   1. Melacak sinyal yang masih aktif: entry terisi? geser SL ke BE? kena TP/SL? kadaluarsa?
@@ -8,6 +8,7 @@ Dijalankan tiap 15 menit (GitHub Actions). Setiap run:
   3. Scan BREAKOUT baru (FVG/OB/sweep hanya penambah skor) + BTC + funding/OI + likuiditas.
   4. Kirim HANYA setup baru (tidak mengulang), maksimal sesuai slot risiko.
   5. Ringkasan harian performa (win rate, R) sekali sehari.
+  v3.2: setiap sinyal diberi GRADE (A / AA / AAA) + paragraf analisis & alasan entry.
 State tersimpan di folder state/ (di-commit otomatis oleh workflow).
 
 Bukan saran keuangan. Pakai untuk paper trade & evaluasi dulu.
@@ -21,6 +22,7 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
+import html
 import json
 import os
 import time
@@ -35,6 +37,7 @@ STATE_DIR = os.path.join(BASE, "state")
 OUT_DIR = os.path.join(BASE, "out")
 STATE_FILE = os.path.join(STATE_DIR, "state.json")
 JOURNAL = os.path.join(STATE_DIR, "journal.csv")
+GRADES_FILE = os.path.join(STATE_DIR, "grades.csv")      # v3.2: grade per sinyal (journal.csv tidak diubah)
 NEWS_FEED = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 FNG_API = "https://api.alternative.me/fng/?limit=1"
 DOMINANCE_API = "https://api.coingecko.com/api/v3/global"
@@ -100,6 +103,18 @@ def journal_add(tr):
             setup=tr.get("setup", "")))
 
 
+def grade_log(s, now_ms):
+    """Catat grade tiap sinyal di file terpisah, supaya journal.csv (rekam jejak) tetap utuh."""
+    os.makedirs(STATE_DIR, exist_ok=True)
+    new = not os.path.exists(GRADES_FILE)
+    with open(GRADES_FILE, "a", newline="") as f:
+        w = csv.writer(f)
+        if new:
+            w.writerow(["id", "coin", "side", "grade", "score", "konfluensi", "created_wib"])
+        w.writerow([s["id"], s["coin"], "LONG" if s["dir"] == 1 else "SHORT", s["grade"], f"{s['score']:.2f}",
+                    "+".join(core.confluences(s)), fmt_wib(now_ms)])
+
+
 # -----------------------------------------------------------------------------
 # Telegram
 # -----------------------------------------------------------------------------
@@ -137,6 +152,51 @@ class Notifier:
                     requests.post(f"{base}/sendMessage", data={"chat_id": self.chat, "text": part, "parse_mode": "HTML",
                                                                "disable_web_page_preview": True}, timeout=30)
         except requests.RequestException as ex:
+            print(f"[telegram] gagal: {ex}")
+
+    def _text(self, base, text, reply_to=None):
+        """Kirim teks (dipotong bila > batas Telegram). Mengembalikan message_id pesan pertama."""
+        first = None
+        for part in self._chunks(text):
+            data = {"chat_id": self.chat, "text": part, "parse_mode": "HTML", "disable_web_page_preview": True}
+            if reply_to and first is None:
+                data["reply_parameters"] = json.dumps({"message_id": reply_to, "allow_sending_without_reply": True})
+            r = requests.post(f"{base}/sendMessage", data=data, timeout=30)
+            if first is None:
+                first = (r.json().get("result") or {}).get("message_id")
+        return first
+
+    def send_signal(self, text, analysis=None, photo=None):
+        """
+        v3.2: sinyal (format lama) + chart, dengan paragraf analisis di bawahnya.
+        Caption foto Telegram maksimal 1024 karakter: kalau muat, analisis digabung di caption yang sama;
+        kalau tidak, analisis dikirim sebagai BALASAN tepat di bawah sinyal.
+        """
+        strip = lambda x: x.replace("<b>", "").replace("</b>", "").replace("<i>", "").replace("</i>", "")
+        print("\n" + strip(text))
+        if analysis:
+            print("\n" + strip(analysis))
+        if not self.enabled:
+            return
+        base = f"https://api.telegram.org/bot{self.token}"
+        try:
+            msg_id = None
+            if analysis and len(text) + len(analysis) + 2 <= 1024:   # muat dalam 1 caption → gabung
+                text, analysis = text + "\n\n" + analysis, None
+            if photo:
+                with open(photo, "rb") as f:
+                    data = {"chat_id": self.chat, "parse_mode": "HTML"}
+                    if len(text) <= 1024:
+                        data["caption"] = text
+                    r = requests.post(f"{base}/sendPhoto", data=data, files={"photo": f}, timeout=30)
+                msg_id = (r.json().get("result") or {}).get("message_id")
+                if len(text) > 1024:                 # caption kepanjangan: chart dulu, lalu teks sinyal
+                    msg_id = self._text(base, text, reply_to=msg_id) or msg_id
+            else:
+                msg_id = self._text(base, text)
+            if analysis:
+                self._text(base, analysis, reply_to=msg_id)
+        except (requests.RequestException, ValueError) as ex:
             print(f"[telegram] gagal: {ex}")
 
 
@@ -313,7 +373,8 @@ def signal_text(s, info, btc, cfg, news):
         status = "PENDING — pasang limit di level retest"
         exp_txt = None
     lines = [
-        f"<b>${s['coin']} PERP — {SIDE[d]}</b> · skor {s['score']:.1f}",
+        f"<b>${s['coin']} PERP — {SIDE[d]}</b> · skor {s['score']:.1f}"
+        + (f" · Grade <b>{s['grade']}</b> {GRADE_ICON[s['grade']]}" if s.get("grade") else ""),
         f"🔍 {' + '.join(s['tags'])}",
         f"🧱 Level breakout {core.fp(s['level'])}",
         f"📍 Entry <b>{core.fp(s['entry'])}</b>" + (" (market)" if s["mode"] != "retest" else " (limit)")
@@ -349,6 +410,88 @@ def signal_text(s, info, btc, cfg, news):
         lines.append("📰 " + "; ".join(x["text"] for x in news[:2]))
     lines.append("<i>Not Financial Advice</i>")
     return "\n".join(lines)
+
+
+
+# -----------------------------------------------------------------------------
+# v3.2: paragraf analisis & alasan entry (dikirim di bawah format sinyal)
+# -----------------------------------------------------------------------------
+GRADE_ICON = {"AAA": "🥇", "AA": "🥈", "A": "🥉"}
+def _num(x, nd=1):
+    """Angka gaya Indonesia (koma desimal)."""
+    return f"{x:.{nd}f}".replace(".", ",")
+
+
+def _hours(bars, tf_ms):
+    h = bars * tf_ms / 3_600_000
+    return f"{_num(h, 0 if h >= 10 or h == int(h) else 1)} jam"
+
+
+def analysis_text(s, info, btc, cfg, news):
+    """Satu paragraf ringkas: inti analisis + alasan entry + alasan grade."""
+    d, coin, tf = s["dir"], s["coin"], s["tf"]
+    up = d == 1
+    fp = core.fp
+    bias_tf = "H1" if tf == "M15" else "H4"
+    join = lambda xs: ", ".join(xs[:-1]) + " dan " + xs[-1] if len(xs) > 1 else xs[0]
+
+    # 1) Setup: breakout + konfluensi
+    conf = [n for n, ok in (("FVG", s["fvg"]), ("Order Block", s["ob_zone"]), ("sweep likuiditas", s["sweep"]),
+                            ("kompresi", s["compression"]), (f"equal {'highs' if up else 'lows'}", s["equal"])) if ok]
+    t = (f"{coin} breakout {'naik' if up else 'turun'} dari range {_hours(cfg['brk_lookback'], s['tf_ms'])} di "
+         f"{fp(s['level'])} dengan candle kuat ({_num(s['brk_rng_atr'])}× ATR, volume {_num(s['vr'])}×)"
+         + (f" plus {join(conf)}. " if conf else ". "))
+
+    # 2) Konteks yang penting saja
+    trend_ok = s.get("htf_bias") == d
+    btc_ok = coin == "BTC" or s["btc_h1_ok"]
+    if coin == "BTC":
+        ctx = [f"Tren {bias_tf} {'searah' if trend_ok else 'belum searah'}"]
+    elif trend_ok and btc_ok:
+        ctx = [f"Tren {bias_tf} dan BTC searah"]
+    else:
+        ctx = [f"Tren {bias_tf} {'searah' if trend_ok else 'belum searah'}", f"BTC {'searah' if btc_ok else 'berlawanan'}"]
+    f = s["funding"]
+    if f * d > cfg["funding_crowded"]:
+        ctx.append("funding sudah crowded searah posisi")
+    elif f * d < 0:
+        ctx.append("funding berlawanan (bahan bakar squeeze)")
+    if s.get("oi_chg") is not None and s.get("px_chg") is not None and s["px_chg"] * d > 0 and abs(s["oi_chg"]) >= 1:
+        ctx.append("OI naik mendukung" if s["oi_chg"] > 0 else "OI turun (dorongan lemah)")
+    if cfg["block_htf_obstacle"]:
+        ctx.append("tidak ada rintangan H4/Daily sebelum TP")
+    t += ", ".join(ctx) + ". "
+
+    # 3) Entry, SL, TP
+    src = {"htf": "level likuiditas H4/Daily", "swing": f"swing {'high' if up else 'low'} berikutnya",
+           "measured": "target measured move", "cap": f"batas {_num(cfg['max_rr'], 0)}R"}.get(s.get("tp_src"), "likuiditas berikutnya")
+    if s["mode"] == "retest":
+        t += (f"Entry limit {fp(s['entry'])} di retest ({'resistance jadi support' if up else 'support jadi resistance'}), ")
+    else:
+        t += f"Entry market sekitar {fp(s['entry'])}, "
+    t += f"SL {fp(s['sl'])} di balik level, TP {fp(s['tp'])} di {src} (RR 1:{_num(s['rr'])}). "
+
+    # 4) Grade: alasan singkat
+    g = s.get("grade", "A")
+    notes = s.get("notes") or []
+    if g == "AAA":
+        why = "skor tinggi, konfluensi lengkap, searah BTC, tanpa peringatan"
+    else:
+        lim = []
+        if not btc_ok:
+            lim.append("melawan BTC")
+        if notes:
+            lim.append("ada peringatan ⚠️")
+        if len(core.confluences(s)) < cfg["grade_aaa_min_confluence"]:
+            lim.append("konfluensi kurang")
+        if s["score"] < cfg["grade_aaa_score"]:
+            lim.insert(0, f"skor {_num(s['score'])}")
+        why = join(lim) if lim else f"skor {_num(s['score'])}"
+    t += f"Grade {g}: {why}."
+    warn = (["akhir pekan"] if core.is_weekend(s["created_t"]) else []) + (["ada rilis berita"] if news else [])
+    if warn:
+        t += f" Waspadai {join(warn)}."
+    return "📝 <b>Analisis:</b> " + html.escape(t, quote=False)
 
 
 # -----------------------------------------------------------------------------
@@ -485,6 +628,7 @@ def run(demo=False, telegram=True, now_ms=None, client=None, cfg=None):
             s["oi_chg"], s["px_chg"] = oi_change(st, coin, now_ms, cfg, info)
             extra, s["notes"] = extra_score(s, cfg)
             s["score"] = core.base_score(s) + extra
+            s["grade"], s["grade_why"] = core.grade(s, cfg)      # v3.2: label kualitas (tidak memfilter)
             s["session"] = session
             s["ltf"] = ltf
             if s["score"] >= cfg["min_score"] + (1 if weekend_strict else 0):
@@ -518,10 +662,12 @@ def run(demo=False, telegram=True, now_ms=None, client=None, cfg=None):
     for s in picks:
         info = infos[s["coin"]]
         png = core.chart(s, s["ltf"], os.path.join(OUT_DIR, f"{wib(now_ms):%Y%m%d_%H%M}_{s['coin']}.png"))
-        notifier.send(signal_text(s, info, btc, cfg, news), png)
+        analysis = analysis_text(s, info, btc, cfg, news) if cfg.get("analysis_text", True) else None
+        notifier.send_signal(signal_text(s, info, btc, cfg, news), analysis, png)
         tr = core.new_trade(s, cfg)
         tr.update(score=round(s["score"], 2), session=session, setup="+".join(s["tags"]), corr=round(s["corr"], 2),
-                  risk_mult=core.risk_mult(s["score"], cfg))
+                  risk_mult=core.risk_mult(s["score"], cfg), grade=s["grade"])
+        grade_log(s, now_ms)
         st["signals"][s["id"]] = tr
         st["seen"][s["id"]] = now_ms
     st["seen"] = {k: v for k, v in st["seen"].items() if now_ms - v <= 7 * 86_400_000}
