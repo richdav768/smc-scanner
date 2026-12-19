@@ -61,7 +61,7 @@ CONFIG = dict(
     max_rr=6.0,                  # target dibatasi maksimal 6R (level yang terlalu jauh jarang tercapai)
     entry_expiry_min=240,        # limit order batal jika tidak terisi dalam 4 jam (setup M15)
     be_at_r=1.5,                 # geser SL ke entry (breakeven) saat profit +1.5R. 0 = nonaktif
-    exit_mode="fixed",           # "fixed" = tutup semua di TP
+    exit_mode="partial",           # "fixed" = tutup semua di TP
                                  # "partial" = tutup sebagian di TP, sisanya ikut trailing stop
                                  # "trail" = tanpa TP tetap, trailing stop mulai setelah +be_at_r
     partial_pct=0.5,             # porsi yang ditutup di TP pada mode partial (50%)
