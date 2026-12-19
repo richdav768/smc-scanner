@@ -1,42 +1,59 @@
-# SMC Scanner — Hyperliquid Perp
+# SMC Scanner v2 — Hyperliquid Perp
 
-Bot yang scan 35 perp Hyperliquid paling ramai tiap 3 jam, mencari setup Smart Money Concept,
-lalu kirim 3 setup terbaik (RR minimal 1:2.5) ke Telegram lengkap dengan chart.
+Bot sinyal SMC yang:
+- scan tiap 15 menit dan **hanya mengirim setup baru**,
+- **melacak setiap sinyal sampai selesai**: entry terisi → BE → TP/SL/kadaluarsa,
+- mengirim **ringkasan harian** berisi win rate, R, profit factor, dan drawdown,
+- punya **backtest** dengan aturan yang sama persis dengan versi live.
 
-## Cara kerja
-1. **Bias** — struktur H1 (BOS terakhir) koin itu sendiri.
-   **Filter BTC**: bias BTC H1 & M15, pergerakan BTC 1 jam terakhir, korelasi tiap koin ke BTC,
-   kekuatan relatif koin vs BTC (6 jam), dan dominance BTC. Kalau BTC pump/dump tajam (≥2× ATR dalam 1 jam),
-   setup yang melawan arah BTC di koin yang berkorelasi tinggi otomatis dilewati.
-2. **Setup M15** — BOS/CHoCH searah H1 → cari Order Block (candle berlawanan terakhir sebelum impuls),
-   FVG yang belum terisi, liquidity sweep, dan displacement.
-3. **Entry** — tengah area tumpang-tindih OB+FVG (kalau ada), kalau tidak di sisi dekat OB.
-   **SL** di luar OB + buffer 0.15×ATR. **TP** di level likuiditas pertama (swing M15/H1) yang memberi RR ≥ 2.5.
-4. **Trigger M5** — kalau harga sudah di zona, cek CHoCH M5 searah setup → status AKTIF.
-5. Setup dibuang jika: OB sudah pernah disentuh, ditembus close, SL terlalu sempit/lebar,
-   harga terlalu jauh, atau harga sudah >50% jalan ke TP.
-6. Skor = RR + konfluensi (FVG, sweep, displacement, konfirmasi M5) + faktor BTC (diperkuat sesuai korelasi) − jarak.
-7. Opsional: peringatan rilis data ekonomi berdampak tinggi (USD/CNY/GBP/EUR/JPY) 3 jam ke depan.
+Aturan lengkap dan perintah versi baru ada di **STRATEGI.md**. Semua angka bisa diatur di **config.py**.
 
-## Pasang (gratis, jalan walau laptop mati)
-1. **Bot Telegram**: chat @BotFather → `/newbot` → simpan token.
-   Kirim pesan apa saja ke bot-mu, lalu buka `https://api.telegram.org/bot<TOKEN>/getUpdates`
-   dan catat angka `chat.id`.
-2. **GitHub**: buat repo baru (Private). Upload `smc_scanner.py`, `requirements.txt`, `README.md`.
-   Untuk workflow: *Add file → Create new file*, ketik nama `.github/workflows/scan.yml`, tempel isinya.
-3. **Secrets**: Settings → Secrets and variables → Actions → New repository secret:
-   `TELEGRAM_BOT_TOKEN` dan `TELEGRAM_CHAT_ID`.
-4. **Tes**: tab Actions → SMC Scanner Hyperliquid → Run workflow. Setelah itu jalan otomatis tiap 3 jam
-   (jadwal GitHub kadang telat 5–15 menit).
+## Isi file
+| File | Fungsi |
+|---|---|
+| `config.py` | Semua pengaturan strategi |
+| `smc_core.py` | Mesin analisa (dipakai live & backtest) |
+| `scanner.py` | Scanner live + pelacak + Telegram |
+| `backtest.py` | Uji strategi ke data historis |
+| `requirements.txt` | Library Python |
+| `.github/workflows/scan.yml` | Jadwal scan tiap 15 menit |
+| `.github/workflows/backtest.yml` | Tombol untuk menjalankan backtest |
+| `state/` | Dibuat otomatis: sinyal aktif & `journal.csv` |
 
-Di laptop: `pip install -r requirements.txt` lalu `python smc_scanner.py --demo --no-telegram` untuk uji coba.
+## Upgrade dari v1 (repo yang sudah ada)
+1. **Hapus** `smc_scanner.py` yang lama (buka file → ikon ⋯ / tempat sampah → Commit).
+2. **Upload** `config.py`, `smc_core.py`, `scanner.py`, `backtest.py`, `STRATEGI.md`, `README.md`.
+3. Buka `.github/workflows/scan.yml` → ✏️ Edit → hapus semua isinya → tempel isi `scan.yml` baru → Commit.
+4. **Add file → Create new file** → nama `.github/workflows/backtest.yml` → tempel isinya → Commit.
+5. Secrets Telegram tetap sama, tidak perlu diubah.
 
-## Atur sendiri
-Semua parameter ada di `CONFIG` bagian atas `smc_scanner.py`: jumlah koin, RR minimal, risiko per trade,
-`require_btc_alignment`, dll.
+## Langkah pertama: backtest dulu
+Buka tab **Actions → SMC Backtest → Run workflow** (45 hari, 20 koin). Hasilnya masuk Telegram dalam 3–8 menit.
+File detail per trade ada di bagian **Artifacts** di halaman run tersebut.
+
+Cara membaca:
+- **rata2 R** = rata-rata untung/rugi per trade dalam satuan risiko. Di atas +0,15R = bagus.
+- **PF (profit factor)** = total untung ÷ total rugi. Di atas 1,3 = layak diuji lanjut.
+- **DD** = penurunan terdalam (dalam R). Dengan risiko 1%, DD −8R = modal turun sekitar 8%.
+- Kurang dari 30 trade = belum bisa disimpulkan.
+
+Kalau hasilnya negatif, ubah `config.py` lalu backtest ulang. Contohnya: naikkan `min_score`, set
+`require_btc_alignment=True`, atau ubah `trade_sessions`. Ubah satu hal setiap kali supaya
+pengaruhnya kelihatan.
+
+## Jadwal & kuota GitHub
+- Repo **private**: jadwal default 14:00–03:59 WIB (sesi London & NY), sekitar 1.700 menit/bulan.
+  Masih masuk kuota gratis 2.000 menit.
+- Repo **public**: menit gratis tak terbatas, jadi boleh scan 24 jam (ganti cron di `scan.yml` jadi
+  `*/15 * * * *`). Token tetap aman di Secrets, tapi kode strategi bisa dilihat orang.
+- Di luar jam scan, sinyal aktif tetap dilacak saat run berikutnya (data M5 24 jam), hanya notifnya telat.
+- Jadwal GitHub kadang telat 5–15 menit.
+
+## Kalau ada error
+- **Push gagal / "Permission denied"**: Settings → Actions → General → Workflow permissions →
+  pilih **Read and write permissions** → Save.
+- Error lain: buka run yang merah → **scan** → screenshot bagian merah.
 
 ## Penting
-- Ini alat bantu berbasis aturan, **bukan saran keuangan**. Hasilnya belum di-backtest.
-- Paper trade minimal 2–4 minggu, catat hasil dari `signals_log.csv` (ada di artifact tiap run).
-- Baris "leverage efektif" menunjukkan leverage yang cukup untuk risiko 1% akun —
-  biasanya jauh lebih kecil dari yang orang kira. Jangan naikkan leverage sampai likuidasi lebih dekat dari SL.
+Bukan saran keuangan. Jalankan paper trade minimal 2–4 minggu, lalu bandingkan ringkasan harian
+dengan hasil backtest. Kalau hasil live jauh lebih buruk, berhenti dan evaluasi dulu.
