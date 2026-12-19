@@ -1,0 +1,33 @@
+name: SMC Backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Jumlah hari (maks 50)"
+        default: "45"
+      coins:
+        description: "Jumlah koin teratas"
+        default: "20"
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python backtest.py --days ${{ github.event.inputs.days }} --coins ${{ github.event.inputs.coins }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hasil-backtest
+          path: out/
+          retention-days: 30
