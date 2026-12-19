@@ -4,15 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "normal = config sekarang | eksperimen = uji 10 varian breakout"
+        description: "normal = laporan lengkap config sekarang | eksperimen = bandingkan 11 varian"
         type: choice
         options: [normal, eksperimen]
         default: eksperimen
       days:
         description: "Hari data M15 (maks 50)"
-        default: "45"
+        default: "50"
       days_h1:
-        description: "Hari data H1 (maks 185)"
+        description: "Hari data H1 (maks 185, hanya jika setup_tf=1h)"
         default: "180"
       coins:
         description: "Jumlah koin teratas"
