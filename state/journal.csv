@@ -1,0 +1,2 @@
+id,coin,side,entry,sl,tp,rr_plan,created_wib,fill_wib,exit_wib,exit,result,r,risk_mult,score,session,setup
+ENA-L-1797694200000,ENA,LONG,0.12588,0.12471,0.13028,3.72,2026-12-19 22:45,2026-12-19 22:50,2026-12-19 23:15,0.12471,SL,-1.065,1.0,6.74,newyork,Breakout M15 (vol 8.7×)+OB+Equal highs
