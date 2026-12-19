@@ -4,13 +4,16 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "normal = config sekarang | eksperimen = uji 10 varian sekaligus"
+        description: "normal = config sekarang | eksperimen = uji 10 varian breakout"
         type: choice
         options: [normal, eksperimen]
         default: eksperimen
       days:
-        description: "Jumlah hari (maks 50)"
+        description: "Hari data M15 (maks 50)"
         default: "45"
+      days_h1:
+        description: "Hari data H1 (maks 185)"
+        default: "180"
       coins:
         description: "Jumlah koin teratas"
         default: "20"
@@ -29,7 +32,7 @@ jobs:
       - run: |
           EXTRA=""
           if [ "${{ github.event.inputs.mode }}" = "eksperimen" ]; then EXTRA="--experiments"; fi
-          python backtest.py --days ${{ github.event.inputs.days }} --coins ${{ github.event.inputs.coins }} $EXTRA
+          python backtest.py --days ${{ github.event.inputs.days }} --days-h1 ${{ github.event.inputs.days_h1 }} --coins ${{ github.event.inputs.coins }} $EXTRA
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
