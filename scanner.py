@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-SMC SCANNER v2 — live
+SCANNER v3 (BREAKOUT) — live
 =====================
 Dijalankan tiap 15 menit (GitHub Actions). Setiap run:
   1. Melacak sinyal yang masih aktif: entry terisi? geser SL ke BE? kena TP/SL? kadaluarsa?
   2. Cek rem: sesi pasar, akhir pekan, berita berdampak tinggi, batas kerugian harian.
-  3. Scan setup SMC baru, beri skor (struktur + BTC + funding/OI + likuiditas).
+  3. Scan BREAKOUT baru (FVG/OB/sweep hanya penambah skor) + BTC + funding/OI + likuiditas.
   4. Kirim HANYA setup baru (tidak mengulang), maksimal sesuai slot risiko.
   5. Ringkasan harian performa (win rate, R) sekali sehari.
 State tersimpan di folder state/ (di-commit otomatis oleh workflow).
@@ -193,8 +193,9 @@ def track(st, client, cfg, notifier, now_ms):
                 continue
             for ev in core.step_trade(tr, t, m5.h[i], m5.l[i], m5.c[i], m5.tf, cfg):
                 txt = EVENT_TXT[ev].format(entry=core.fp(tr["entry"]), be=cfg["be_at_r"], r=tr.get("r") or 0,
-                                           h=cfg["max_trade_min"] // 60, exit=core.fp(tr.get("exit") or 0),
-                                           exp=cfg["entry_expiry_min"] // 60)
+                                           h=cfg["max_trade_min"] * tr.get("time_mult", 1) // 60,
+                                           exit=core.fp(tr.get("exit") or 0),
+                                           exp=cfg["entry_expiry_min"] * tr.get("time_mult", 1) // 60)
                 notifier.send(f"<b>${tr['coin']} {SIDE[tr['dir']]}</b>\n{txt}")
             if tr["status"] in ("closed", "expired", "cancelled"):
                 break
@@ -273,24 +274,30 @@ def signal_text(s, info, btc, cfg, news):
     d = s["dir"]
     sl_pct = s["risk"] / s["entry"] * 100
     tp_pct = abs(s["tp"] - s["entry"]) / s["entry"] * 100
-    exp = wib(s["created_t"] + cfg["entry_expiry_min"] * 60_000)
-    if s["in_zone"] and s["m5_confirmed"]:
-        status = "KONFIRMASI ✅ harga di zona + CHoCH M5 — pasang limit di entry"
-    elif s["in_zone"]:
-        status = "DI ZONA — pasang limit di entry, ideal tunggu CHoCH M5"
+    mult = cfg["h1_time_mult"] if s["tf"] == "H1" else 1
+    exp = wib(s["created_t"] + cfg["entry_expiry_min"] * 60_000 * mult)
+    if s["mode"] == "confirm":
+        status = "ENTRY SEKARANG — breakout sudah di-retest & dikonfirmasi"
+        exp_txt = f"lewati jika harga sudah lari > 0.5R dari entry"
+    elif s["mode"] == "momentum":
+        status = "ENTRY SEKARANG — candle breakout baru close"
+        exp_txt = f"lewati jika harga sudah lari > 0.5R dari entry"
     else:
-        status = "PENDING — pasang limit di entry"
+        status = "PENDING — pasang limit di level retest"
+        exp_txt = None
     lines = [
         f"<b>${s['coin']} PERP — {SIDE[d]}</b> · skor {s['score']:.1f}",
         f"🔍 {' + '.join(s['tags'])}",
-        f"📍 Entry <b>{core.fp(s['entry'])}</b> · harga kini {core.fp(s['price'])}",
+        f"🧱 Level breakout {core.fp(s['level'])}",
+        f"📍 Entry <b>{core.fp(s['entry'])}</b>" + (" (market)" if s["mode"] != "retest" else " (limit)")
+        + f" · harga kini {core.fp(s['price'])}",
         f"🛑 SL {core.fp(s['sl'])} (−{sl_pct:.2f}%)",
         f"🎯 TP {core.fp(s['tp'])} (+{tp_pct:.2f}%) · <b>RR 1:{s['rr']:.1f}</b>",
-        f"📌 {status} · berlaku s/d {exp:%H:%M} WIB",
+        f"📌 {status} · " + (exp_txt or f"limit berlaku s/d {exp:%H:%M} WIB"),
         sizing(s, info, cfg),
     ]
     if s["coin"] != "BTC":
-        lines.append(f"₿ BTC H1 {LBL[btc['h1']]} M15 {LBL[btc['m15']]} · korelasi {s['corr']:.2f} · "
+        lines.append(f"₿ BTC bias {LBL[btc['h1']]} · TF setup {LBL[btc['m15']]} · korelasi {s['corr']:.2f} · "
                      f"vs BTC {s['rs']:+.2f}%")
     perp = f"💰 Funding {s['funding'] * 100:+.4f}%/jam"
     if s["oi_chg"] is not None:
@@ -301,12 +308,12 @@ def signal_text(s, info, btc, cfg, news):
     lines.append(perp)
     plan = f"🧭 Sesi {s['session'].title()} · "
     plan += f"SL→BE di +{cfg['be_at_r']:g}R · " if cfg["be_at_r"] else ""
-    plan += f"tutup paksa {cfg['max_trade_min'] // 60} jam"
+    plan += f"tutup paksa {cfg['max_trade_min'] * mult // 60} jam"
     lines.append(plan)
     for note in s["notes"]:
         lines.append(f"⚠️ {note}")
     if not s["btc_h1_ok"] and s["coin"] != "BTC":
-        lines.append("⚠️ Melawan bias BTC H1")
+        lines.append("⚠️ Melawan bias BTC")
     if news:
         lines.append("📰 " + "; ".join(x["text"] for x in news[:2]))
     lines.append("<i>Not Financial Advice</i>")
@@ -335,8 +342,8 @@ def daily_summary(st, now_ms, btc, notifier, demo):
     yday = f"{wib(now_ms - 86_400_000):%Y-%m-%d}"
     d30 = f"{wib(now_ms - 30 * 86_400_000):%Y-%m-%d}"
     lines = [
-        "<b>📒 RINGKASAN HARIAN — SMC Scanner</b>",
-        f"₿ BTC H1 {LBL[btc['h1']]} · M15 {LBL[btc['m15']]} · 1 jam {btc['move_pct']:+.2f}%",
+        "<b>📒 RINGKASAN HARIAN — Breakout Scanner</b>",
+        f"₿ BTC bias {LBL[btc['h1']]} · TF setup {LBL[btc['m15']]} · 1 jam {btc['move_pct']:+.2f}%",
     ]
     if not demo:
         fg = fear_greed()
@@ -370,9 +377,17 @@ def run(demo=False, telegram=True, now_ms=None, client=None, cfg=None):
     track(st, client, cfg, notifier, now_ms)
 
     # Konteks BTC
-    btc_h1 = client.candles("BTC", "1h", cfg["h1_bars"], now_ms)
-    btc_m15 = client.candles("BTC", "15m", cfg["m15_bars"], now_ms)
-    btc = core.btc_context(btc_m15, btc_h1, cfg)
+    tf15 = cfg["setup_tf"] == "15m"
+
+    def series(coin, h1=None):
+        """(ltf setup, candle bias, ctx H1) sesuai setup_tf."""
+        h1 = h1 or client.candles(coin, "1h", cfg["h1_bars"], now_ms)
+        if tf15:
+            return client.candles(coin, "15m", cfg["m15_bars"], now_ms), h1, h1
+        return h1, h1.resample(core.MS["4h"]), h1
+
+    btc_ltf, btc_bias, btc_ctx = series("BTC")
+    btc = core.btc_context(btc_ltf, btc_bias, cfg)
     daily_summary(st, now_ms, btc, notifier, demo)
 
     # 2) Rem
@@ -414,26 +429,24 @@ def run(demo=False, telegram=True, now_ms=None, client=None, cfg=None):
     for info in uni:
         coin = info["coin"]
         try:
-            h1 = btc_h1 if coin == "BTC" else client.candles(coin, "1h", cfg["h1_bars"], now_ms)
-            m15 = btc_m15 if coin == "BTC" else client.candles(coin, "15m", cfg["m15_bars"], now_ms)
-            s = core.find_setup(coin, m15, h1, cfg)
+            ltf, bias_c, ctx = (btc_ltf, btc_bias, btc_ctx) if coin == "BTC" else series(coin)
+            s = core.find_breakout(coin, ltf, bias_c, ctx, cfg)
             if not s or s["id"] in st["seen"] or s["id"] in st["signals"]:
                 continue
             if any(x["coin"] == coin for x in st["signals"].values()):
                 continue                            # satu sinyal aktif per koin
             d = s["dir"]
-            s["corr"], s["rs"] = (1.0, 0.0) if coin == "BTC" else core.btc_relation(m15, btc_m15, cfg)
+            s["corr"], s["rs"] = (1.0, 0.0) if coin == "BTC" else core.btc_relation(ltf, btc_ltf, cfg)
             s["btc_h1_ok"] = coin == "BTC" or btc["h1"] in (0, d)
             s["btc_m15_ok"] = coin == "BTC" or btc["m15"] in (0, d)
             if cfg["require_btc_alignment"] and not s["btc_h1_ok"]:
                 continue
             if btc["shock"] == -d and s["corr"] >= 0.5:
                 continue
-            if s["in_zone"] or s["dist_atr"] < 0.5:
-                s["m5_confirmed"] = core.m5_confirmation(s, client.candles(coin, "5m", cfg["m5_bars"], now_ms), cfg)
-            if cfg["require_m5_confirm"] and not s["m5_confirmed"]:
-                continue
-            if weekend and cfg["weekend_mode"] == "strict" and not (s["m5_confirmed"] and s["rr"] >= 3):
+            if s["mode"] != "retest" and now_ms - s["created_t"] > 20 * 60_000:
+                continue                            # sinyal entry market sudah basi (>20 menit)
+            weekend_strict = weekend and cfg["weekend_mode"] == "strict"
+            if weekend_strict and s["rr"] < 3:
                 continue
             s["funding"] = info["funding"]
             s["dom"], s["dom_chg"] = dom, dom_chg
@@ -441,8 +454,8 @@ def run(demo=False, telegram=True, now_ms=None, client=None, cfg=None):
             extra, s["notes"] = extra_score(s, cfg)
             s["score"] = core.base_score(s) + extra
             s["session"] = session
-            s["m15"] = m15
-            if s["score"] >= cfg["min_score"]:
+            s["ltf"] = ltf
+            if s["score"] >= cfg["min_score"] + (1 if weekend_strict else 0):
                 cands.append(s)
         except Exception as ex:
             print(f"[skip] {coin}: {ex}")
@@ -472,9 +485,9 @@ def run(demo=False, telegram=True, now_ms=None, client=None, cfg=None):
     # 5) Kirim & simpan
     for s in picks:
         info = infos[s["coin"]]
-        png = core.chart(s, s["m15"], os.path.join(OUT_DIR, f"{wib(now_ms):%Y%m%d_%H%M}_{s['coin']}.png"))
+        png = core.chart(s, s["ltf"], os.path.join(OUT_DIR, f"{wib(now_ms):%Y%m%d_%H%M}_{s['coin']}.png"))
         notifier.send(signal_text(s, info, btc, cfg, news), png)
-        tr = core.new_trade(s)
+        tr = core.new_trade(s, cfg)
         tr.update(score=round(s["score"], 2), session=session, setup="+".join(s["tags"]), corr=round(s["corr"], 2))
         st["signals"][s["id"]] = tr
         st["seen"][s["id"]] = now_ms

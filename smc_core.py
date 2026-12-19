@@ -1,5 +1,5 @@
 """
-SMC CORE v2 — data, struktur pasar, deteksi setup, manajemen trade, chart.
+SMC CORE v3 — data, struktur pasar, deteksi BREAKOUT, manajemen trade, chart.
 Dipakai bersama oleh scanner.py (live) dan backtest.py: aturan deteksi setup & manajemen trade sama.
 Perbedaan: live melacak pakai candle M5, backtest pakai M15; backtest tidak memakai funding/OI/orderbook/M5.
 """
@@ -170,7 +170,8 @@ class DemoClient:
             o, c = price, price * (1 + shock)
             vol = abs(shock) + 0.001
             rows.append((start + i * MS["5m"], o, max(o, c) * (1 + abs(rng.gauss(0, vol / 2))),
-                         min(o, c) * (1 - abs(rng.gauss(0, vol / 2))), c, rng.uniform(100, 1000)))
+                         min(o, c) * (1 - abs(rng.gauss(0, vol / 2))), c,
+                         rng.uniform(300, 600) * (1 + 250 * abs(shock))))   # volume naik saat candle besar
             price = c
         self._m5[coin] = Candles(rows, MS["5m"])
         return self._m5[coin]
@@ -260,14 +261,16 @@ def is_weekend(ts_ms):
 # =============================================================================
 # KONTEKS BTC
 # =============================================================================
-def btc_context(btc_m15: Candles, btc_h1: Candles, cfg):
-    a = atr(btc_m15)[-1]
-    move = btc_m15.c[-1] - btc_m15.c[-5]
+def btc_context(btc_ltf: Candles, btc_bias: Candles, cfg):
+    """h1 = bias BTC di TF bias (H1 atau H4), m15 = bias BTC di TF setup (M15 atau H1)."""
+    a = atr(btc_ltf)[-1]
+    k = 4 if btc_ltf.tf == MS["15m"] else 1          # pergerakan ~1 jam
+    move = btc_ltf.c[-1] - btc_ltf.c[-1 - k]
     shock = 0
-    if abs(move) >= cfg["btc_shock_atr"] * a:
+    if abs(move) >= cfg["btc_shock_atr"] * a * (1 if k == 4 else 0.6):
         shock = 1 if move > 0 else -1
-    return dict(h1=bias(btc_h1, cfg["swing_len"]), m15=bias(btc_m15, cfg["swing_len"]),
-                move_pct=move / btc_m15.c[-5] * 100, shock=shock)
+    return dict(h1=bias(btc_bias, cfg["swing_len"]), m15=bias(btc_ltf, cfg["swing_len"]),
+                move_pct=move / btc_ltf.c[-1 - k] * 100, shock=shock)
 
 
 def btc_relation(m15: Candles, btc_m15: Candles, cfg):
@@ -288,215 +291,238 @@ def btc_relation(m15: Candles, btc_m15: Candles, cfg):
 
 
 # =============================================================================
-# DETEKSI SETUP (aturan lengkap ada di STRATEGI.md)
+# STRATEGI BREAKOUT (aturan lengkap di STRATEGI.md)
+# Sinyal SELALU berasal dari breakout. FVG / OB / sweep / kompresi hanya menambah skor.
 # =============================================================================
-def find_setup(coin, m15: Candles, h1: Candles, cfg):
-    n = len(m15)
-    if n < 150 or len(h1) < 100:
+def _breakout_at(c: Candles, a, b, cfg):
+    """Apakah candle b adalah breakout sah dari range N candle sebelumnya?"""
+    N = cfg["brk_lookback"]
+    if b < N + 21:
         return None
-    k = cfg["swing_len"]
-    a = atr(m15)
-    events, sh15, sl15 = structure_breaks(m15, k, cfg["breakout_by"])
-    if not events:
+    win_h, win_l = c.h[b - N:b], c.l[b - N:b]
+    hi, lo = max(win_h), min(win_l)
+    atr_b = a[b - 1]
+    rng = c.h[b] - c.l[b]
+    body = abs(c.c[b] - c.o[b])
+    if rng < cfg["brk_min_atr"] * atr_b or body < cfg["brk_body_ratio"] * rng:
         return None
-    e = events[-1]
-    d, b = e["dir"], e["idx"]
-    if n - 1 - b > cfg["max_bos_age_m15"]:
+    vavg = sum(c.v[b - 20:b]) / 20
+    vr = c.v[b] / vavg if vavg > 0 else 1.0
+    if vr < cfg["brk_vol_mult"]:
         return None
-
-    # 1) Bias H1 harus searah
-    if bias(h1, k, cfg["breakout_by"]) != d:
-        return None
-
-    # 2) Titik awal impuls & Order Block
-    seg = range(e["swing"], b + 1)
-    L = min(seg, key=lambda i: m15.l[i]) if d == 1 else max(seg, key=lambda i: m15.h[i])
-    ob = L
-    for i in range(L, max(L - cfg["ob_lookback"], -1), -1):
-        if (d == 1 and m15.c[i] < m15.o[i]) or (d == -1 and m15.c[i] > m15.o[i]):
-            ob = i
-            break
-    body_hi, body_lo = max(m15.o[ob], m15.c[ob]), min(m15.o[ob], m15.c[ob])
-    if d == 1:
-        distal = min(m15.l[ob], m15.l[L])
-        proximal = m15.h[ob] if cfg["ob_mode"] == "wick" else body_hi
-        zone = (distal, proximal)
+    if c.c[b] > hi + 0.05 * atr_b and c.c[b] > c.o[b]:
+        d, level = 1, hi
+        lvl_i = b - N + max(i for i, x in enumerate(win_h) if x == hi)
+    elif c.c[b] < lo - 0.05 * atr_b and c.c[b] < c.o[b]:
+        d, level = -1, lo
+        lvl_i = b - N + max(i for i, x in enumerate(win_l) if x == lo)
     else:
-        distal = max(m15.h[ob], m15.h[L])
-        proximal = m15.l[ob] if cfg["ob_mode"] == "wick" else body_lo
-        zone = (proximal, distal)
-    if zone[1] <= zone[0]:
         return None
+    if b - lvl_i < cfg["brk_level_age"]:          # level harus sudah terbentuk cukup lama
+        return None
+    return dict(d=d, level=level, b=b, lvl_i=lvl_i, hi=hi, lo=lo, vr=vr)
 
+
+def find_breakout(coin, ltf: Candles, bias_c: Candles, ctx: Candles, cfg):
+    """
+    ltf    = candle setup (M15 atau H1)
+    bias_c = candle bias (H1 untuk setup M15, H4 untuk setup H1)
+    ctx    = candle H1 (dipakai membentuk H4 & Daily untuk level kuat)
+    """
+    n = len(ltf)
+    if n < 150 or len(ctx) < 100 or len(bias_c) < 30:
+        return None
+    a = atr(ltf)
+    k = cfg["swing_len"]
+    mode = cfg["entry_mode"]
+    max_age = 0 if mode == "momentum" else cfg["brk_max_age"]
+    bo = None
+    for b in range(n - 1, max(0, n - 2 - max_age), -1):
+        bo = _breakout_at(ltf, a, b, cfg)
+        if bo:
+            break
+    if not bo:
+        return None
+    d, level, b = bo["d"], bo["level"], bo["b"]
+    atr_now = a[-1]
+
+    # Bias timeframe besar harus searah
+    if cfg["require_htf_bias"] and bias(bias_c, k, cfg["breakout_by"]) != d:
+        return None
+    # Breakout gagal: ada close kembali jauh ke dalam range
+    for j in range(b + 1, n):
+        if (level - ltf.c[j]) * d > cfg["brk_fail_atr"] * a[j]:
+            return None
+
+    tol = cfg["retest_tol_atr"] * atr_now
+    buf = cfg["sl_buffer_atr"] * atr_now
     after = range(b + 1, n)
-    # OB batal jika ada CLOSE melewati sisi jauh
-    if any((d == 1 and m15.c[j] < distal) or (d == -1 and m15.c[j] > distal) for j in after):
-        return None
-    # Hanya first touch: OB belum pernah disentuh sebelum 3 candle terakhir
-    touch = [j for j in after if (d == 1 and m15.l[j] <= proximal) or (d == -1 and m15.h[j] >= proximal)]
-    if touch and touch[0] < n - 3:
-        return None
-
-    # 3) FVG di dalam kaki impuls, belum terisi > fvg_max_fill
-    fvgs = []
-    for i in range(L + 2, min(b + 3, n)):
-        if d == 1 and m15.l[i] > m15.h[i - 2]:
-            bot, top = m15.h[i - 2], m15.l[i]
-        elif d == -1 and m15.h[i] < m15.l[i - 2]:
-            bot, top = m15.h[i], m15.l[i - 2]
-        else:
-            continue
-        size = top - bot
-        if size < cfg["fvg_min_atr"] * a[i]:
-            continue
-        hist = range(i + 1, max(i + 1, n - 3))
+    if mode == "momentum":
+        entry = ltf.c[b]
+        mid = (ltf.o[b] + ltf.c[b]) / 2
+        sl = min(level - 0.5 * atr_now, mid) if d == 1 else max(level + 0.5 * atr_now, mid)
+    elif mode == "retest":
+        entry = level + d * tol
+        if any((d == 1 and ltf.l[j] <= entry) or (d == -1 and ltf.h[j] >= entry) for j in after):
+            return None                         # retest sudah lewat
+        sl = level - d * cfg["retest_sl_atr"] * atr_now
+    else:                                       # confirm
+        if n - 1 <= b:
+            return None
+        touch = [j for j in after if (d == 1 and ltf.l[j] <= level + tol) or (d == -1 and ltf.h[j] >= level - tol)]
+        if not touch or touch[-1] < n - cfg["confirm_window"]:
+            return None
+        last = n - 1
+        rejected = (ltf.c[last] - level) * d > 0 and (ltf.c[last] - ltf.o[last]) * d > 0
+        if not rejected:
+            return None
+        # hanya candle konfirmasi PERTAMA setelah sentuhan pertama
+        for j in range(touch[0], last):
+            if (ltf.c[j] - level) * d > 0 and (ltf.c[j] - ltf.o[j]) * d > 0:
+                return None
+        entry = ltf.c[last]
+        seg = range(touch[0], n)
         if d == 1:
-            deepest = min((m15.l[j] for j in hist), default=top)
-            fill = (top - min(deepest, top)) / size
+            sl = min(min(ltf.l[j] for j in seg) - buf, level - 0.2 * atr_now)
         else:
-            deepest = max((m15.h[j] for j in hist), default=bot)
-            fill = (max(deepest, bot) - bot) / size
-        if fill <= cfg["fvg_max_fill"]:
-            fvgs.append((bot, top, i))
+            sl = max(max(ltf.h[j] for j in seg) + buf, level + 0.2 * atr_now)
+
+    risk = abs(entry - sl)
+    if (entry - sl) * d <= 0 or not (cfg["min_risk_atr"] * atr_now <= risk <= cfg["max_risk_atr"] * atr_now):
+        return None
+
+    # ---- Konfluensi sekunder (hanya skor) ----
     fvg = None
-    if fvgs:
-        fvg = min(fvgs, key=lambda f: f[0]) if d == 1 else max(fvgs, key=lambda f: f[1])
-
-    leg = range(L + 1, b + 1)
-    displacement = bool(fvgs) or any(m15.h[i] - m15.l[i] >= cfg["displacement_atr"] * a[i] for i in leg)
-    if not displacement:
-        return None                         # tanpa impuls kuat = bukan smart money
-
-    prior = [p for p in (sl15 if d == 1 else sh15) if L - 40 <= p < L - 1]
+    for i in range(max(2, b - 4), min(b + 3, n)):
+        if d == 1 and ltf.l[i] > ltf.h[i - 2]:
+            bot, top = ltf.h[i - 2], ltf.l[i]
+        elif d == -1 and ltf.h[i] < ltf.l[i - 2]:
+            bot, top = ltf.h[i], ltf.l[i - 2]
+        else:
+            continue
+        if top - bot >= cfg["fvg_min_atr"] * a[i]:
+            fvg = (bot, top)
+    ob_zone, ob_t = None, None
+    for i in range(b - 1, max(b - 7, 0), -1):
+        if (d == 1 and ltf.c[i] < ltf.o[i]) or (d == -1 and ltf.c[i] > ltf.o[i]):
+            z = (ltf.l[i], ltf.h[i])
+            if z[0] <= level + 0.5 * atr_now and z[1] >= level - 1.0 * atr_now:
+                ob_zone, ob_t = z, ltf.t[i]
+            break
+    N = cfg["brk_lookback"]
+    prior = ltf.l[b - N - 20:b - N] if d == 1 else ltf.h[b - N - 20:b - N]
     sweep = False
     if prior:
         if d == 1:
-            lvl = min(m15.l[p] for p in prior)
-            sweep = m15.l[L] < lvl and max(m15.c[L], m15.c[min(L + 1, n - 1)]) > lvl
+            p = min(prior)
+            jmin = min(range(b - N, b), key=lambda j: ltf.l[j])
+            sweep = ltf.l[jmin] < p and ltf.c[jmin] > p
         else:
-            lvl = max(m15.h[p] for p in prior)
-            sweep = m15.h[L] > lvl and min(m15.c[L], m15.c[min(L + 1, n - 1)]) < lvl
+            p = max(prior)
+            jmax = max(range(b - N, b), key=lambda j: ltf.h[j])
+            sweep = ltf.h[jmax] > p and ltf.c[jmax] < p
+    compression = (bo["hi"] - bo["lo"]) <= cfg["compression_atr"] * a[b - 1]
+    side = ltf.h[b - N:b] if d == 1 else ltf.l[b - N:b]
+    equal = sum(abs(x - level) <= 0.15 * a[b - 1] for x in side) >= 2
 
-    if cfg.get("require_sweep") and not sweep:
-        return None
-
-    # 4) Entry & SL
-    atr_now = a[-1]
-    confluence = bool(fvg and fvg[0] <= zone[1] + 0.5 * atr_now and fvg[1] >= zone[0] - 0.5 * atr_now)
-    entry = proximal
-    if confluence:
-        ov_lo, ov_hi = max(zone[0], fvg[0]), min(zone[1], fvg[1])
-        if ov_hi > ov_lo:
-            entry = (ov_lo + ov_hi) / 2
-    sl = distal - d * cfg["sl_buffer_atr"] * atr_now
-    risk = abs(entry - sl)
-    if not (cfg["min_risk_atr"] * atr_now <= risk <= cfg["max_risk_atr"] * atr_now):
-        return None
-
-    # 5) Premium / discount di range H4
-    h4 = h1.resample(MS["4h"])
-    rng = h4.slice(max(0, len(h4) - cfg["pd_range_h4_bars"]), len(h4))
-    r_hi, r_lo = max(rng.h), min(rng.l)
-    pd_pos = (entry - r_lo) / (r_hi - r_lo) if r_hi > r_lo else 0.5
-    if cfg["use_premium_discount"] and ((d == 1 and pd_pos > 0.5) or (d == -1 and pd_pos < 0.5)):
-        return None
-
-    # 6) Target likuiditas + rintangan level HTF
-    d1 = h1.resample(MS["1d"])
+    # ---- Target likuiditas + rintangan HTF ----
+    h4 = ctx.resample(MS["4h"])
+    d1 = ctx.resample(MS["1d"])
     h4_sh, h4_sl = swings(h4, 2)
+    sh, sl_ = swings(ltf, k)
     strong, minor = set(), set()
-    leg_ext = max(m15.h[L:]) if d == 1 else min(m15.l[L:])
-    minor.add(leg_ext)
+    rng_h4 = h4.slice(max(0, len(h4) - cfg["pd_range_h4_bars"]), len(h4))
+    minor.add(level + d * (bo["hi"] - bo["lo"]))          # measured move
     if d == 1:
-        minor.update(m15.h[i] for i in sh15)
+        minor.update(ltf.h[i] for i in sh)
         strong.update(h4.h[i] for i in h4_sh)
+        strong.add(max(rng_h4.h))
         if len(d1):
-            strong.add(d1.h[-1])            # PDH
-        strong.add(r_hi)
+            strong.add(d1.h[-1])
     else:
-        minor.update(m15.l[i] for i in sl15)
+        minor.update(ltf.l[i] for i in sl_)
         strong.update(h4.l[i] for i in h4_sl)
+        strong.add(min(rng_h4.l))
         if len(d1):
-            strong.add(d1.l[-1])            # PDL
-        strong.add(r_lo)
+            strong.add(d1.l[-1])
+    market = mode in ("momentum", "confirm")
+    fee_r = ((cfg["taker_fee"] if market else cfg["maker_fee"]) + cfg["maker_fee"]) * entry / risk
     levels = sorted((x for x in strong | minor if (x - entry) * d > 0), key=lambda x: (x - entry) * d)
     tp = rr = None
-    fee_r = 2 * cfg["maker_fee"] * entry / risk   # entry & TP limit (maker)
-    for lvl in levels:
-        t = lvl - d * 0.05 * atr_now        # TP sedikit sebelum level (front-run)
-        r = (t - entry) * d / risk - fee_r  # RR BERSIH setelah fee
+    for lv in levels:
+        t = lv - d * 0.05 * atr_now
+        r = (t - entry) * d / risk - fee_r
         if r >= cfg["min_rr"]:
             tp, rr = t, r
             break
-        if cfg["block_htf_obstacle"] and lvl in strong and (lvl - entry) * d > 0.5 * risk:
-            return None                     # level HTF menghalangi sebelum RR tercapai
+        if cfg["block_htf_obstacle"] and lv in strong and (lv - entry) * d > 0.5 * risk:
+            return None
     if tp is None:
         return None
+    if rr > cfg["max_rr"]:                       # batasi target yang terlalu jauh
+        rr = cfg["max_rr"]
+        tp = entry + d * (rr + fee_r) * risk
 
-    # 7) Posisi harga sekarang
-    price = m15.c[-1]
-    if (price - sl) * d <= 0 or (price - tp) * d >= 0:
-        return None
-    if (price - entry) / (tp - entry) > 0.5:
-        return None
-    in_zone = (d == 1 and min(m15.l[-3:]) <= proximal) or (d == -1 and max(m15.h[-3:]) >= proximal)
+    price = ltf.c[-1]
     dist_atr = max(0.0, (price - entry) * d / atr_now)
-    if not in_zone and dist_atr > cfg["max_entry_distance_atr"]:
-        return None
+    if mode == "retest":
+        if dist_atr > cfg["max_entry_distance_atr"] or (price - entry) / (tp - entry) > 0.5:
+            return None
 
-    tags = [f"{e['kind']} M15", "OB"]
+    tf_lbl = "M15" if ltf.tf == MS["15m"] else "H1"
+    tags = [f"Breakout {tf_lbl} (vol {bo['vr']:.1f}×)"]
     if fvg:
         tags.append("FVG")
+    if ob_zone:
+        tags.append("OB")
     if sweep:
         tags.append("Sweep")
-    tags.append("Discount" if d == 1 else "Premium")
+    if compression:
+        tags.append("Kompresi")
+    if equal:
+        tags.append("Equal " + ("highs" if d == 1 else "lows"))
 
     return dict(
-        id=f"{coin}-{'L' if d == 1 else 'S'}-{m15.t[ob]}", coin=coin, dir=d,
-        entry=entry, sl=sl, tp=tp, rr=rr, risk=risk, price=price, atr=atr_now,
-        zone=zone, fvg=(fvg[0], fvg[1]) if fvg else None,
-        bos_level=m15.h[e["swing"]] if d == 1 else m15.l[e["swing"]], bos_t=m15.t[b], ob_t=m15.t[ob],
-        in_zone=in_zone, dist_atr=dist_atr, confluence=confluence, sweep=sweep, pd_pos=pd_pos,
-        tags=tags, created_t=m15.t[-1] + m15.tf, m5_confirmed=False,
+        id=f"{coin}-{'L' if d == 1 else 'S'}-{ltf.t[b]}", coin=coin, dir=d, mode=mode, tf=tf_lbl,
+        entry=entry, sl=sl, tp=tp, rr=rr, risk=risk, price=price, atr=atr_now, level=level,
+        brk_t=ltf.t[b], lvl_t=ltf.t[bo["lvl_i"]], fvg=fvg, ob_zone=ob_zone, ob_t=ob_t,
+        sweep=sweep, compression=compression, equal=equal, vr=bo["vr"], dist_atr=dist_atr,
+        tags=tags, created_t=ltf.t[-1] + ltf.tf,
     )
-
-
-def m5_confirmation(s, m5: Candles, cfg):
-    """CHoCH/BOS M5 searah setup SETELAH harga menyentuh zona."""
-    if len(m5) < 50:
-        return False
-    d = s["dir"]
-    lo, hi = s["zone"]
-    touch = [i for i in range(max(0, len(m5) - 36), len(m5))
-             if (d == 1 and m5.l[i] <= hi) or (d == -1 and m5.h[i] >= lo)]
-    if not touch:
-        return False
-    events, _, _ = structure_breaks(m5, cfg["swing_len_m5"], cfg["breakout_by"])
-    return any(ev["dir"] == d and ev["idx"] > touch[0] for ev in events)
 
 
 def base_score(s):
     return (min(s["rr"], 5.0)
-            + 1.5 * s["confluence"]
+            + 1.0 * bool(s["fvg"])
+            + 0.5 * bool(s["ob_zone"])
             + 1.0 * s["sweep"]
-            + 0.5 * ((s["dir"] == 1 and s["pd_pos"] < 0.3) or (s["dir"] == -1 and s["pd_pos"] > 0.7))
-            + 2.0 * s["m5_confirmed"]
-            - 0.4 * s["dist_atr"])
+            + 0.5 * s["compression"]
+            + 0.5 * s["equal"]
+            + 0.5 * min(max(s["vr"] - 1, 0), 1)
+            - 0.3 * s["dist_atr"])
 
 
 # =============================================================================
 # MANAJEMEN TRADE (fungsi yang sama untuk live tracker & backtest)
 # =============================================================================
-def new_trade(s):
-    return dict(id=s["id"], coin=s["coin"], dir=s["dir"], entry=s["entry"], sl=s["sl"], sl0=s["sl"],
-                tp=s["tp"], risk=s["risk"], rr=s["rr"], created_t=s["created_t"], status="pending",
-                fill_t=None, exit_t=None, exit=None, result=None, r=None, last_t=s["created_t"] - 1)
+def new_trade(s, cfg):
+    d = s["dir"]
+    market = s["mode"] in ("momentum", "confirm")
+    entry = s["entry"] * (1 + d * cfg["slippage_pct"] / 100) if market else s["entry"]
+    tr = dict(id=s["id"], coin=s["coin"], dir=d, entry=entry, sl=s["sl"], sl0=s["sl"], tp=s["tp"],
+              risk=abs(entry - s["sl"]), rr=s["rr"], created_t=s["created_t"], status="pending",
+              fill_t=None, exit_t=None, exit=None, result=None, r=None, last_t=s["created_t"] - 1,
+              entry_fee=cfg["taker_fee"] if market else cfg["maker_fee"], mode=s["mode"],
+              time_mult=cfg["h1_time_mult"] if s.get("tf") == "H1" else 1)
+    if market:
+        tr.update(status="open", fill_t=s["created_t"])
+    return tr
 
 
 def _close(tr, price, t, result, cfg):
     d = tr["dir"]
     exit_fee = cfg["maker_fee"] if result == "TP" else cfg["taker_fee"]
-    fee_r = (cfg["maker_fee"] + exit_fee) * tr["entry"] / tr["risk"]
+    fee_r = (tr.get("entry_fee", cfg["maker_fee"]) + exit_fee) * tr["entry"] / tr["risk"]
     tr.update(status="closed", exit=price, exit_t=t, result=result,
               r=round((price - tr["entry"]) * d / tr["risk"] - fee_r, 3))
     return result
@@ -523,7 +549,7 @@ def step_trade(tr, t, h, l, c, bar_ms, cfg):
         if (h >= tr["tp"]) if d == 1 else (l <= tr["tp"]):
             tr["status"] = "cancelled"
             return ["cancelled"]
-        if end_t - tr["created_t"] >= cfg["entry_expiry_min"] * 60_000:
+        if end_t - tr["created_t"] >= cfg["entry_expiry_min"] * 60_000 * tr.get("time_mult", 1):
             tr["status"] = "expired"
             return ["expired"]
         return ev
@@ -538,7 +564,7 @@ def step_trade(tr, t, h, l, c, bar_ms, cfg):
         if tr["status"] == "open" and cfg["be_at_r"] > 0 and (fav - tr["entry"]) * d >= cfg["be_at_r"] * tr["risk"]:
             tr.update(status="be", sl=tr["entry"])
             ev.append("be")
-        if end_t - tr["fill_t"] >= cfg["max_trade_min"] * 60_000:
+        if end_t - tr["fill_t"] >= cfg["max_trade_min"] * 60_000 * tr.get("time_mult", 1):
             ev.append(_close(tr, c, end_t, "TIME", cfg))
     return ev
 
@@ -573,7 +599,7 @@ def fp(x):
     return f"{x:,.{dec}f}"
 
 
-def chart(s, m15: Candles, path):
+def chart(s, c: Candles, path):
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -581,37 +607,42 @@ def chart(s, m15: Candles, path):
         from matplotlib.patches import Rectangle
     except ImportError:
         return None
-    n = len(m15)
-    ob_i = bisect.bisect_left(m15.t, s["ob_t"])
-    bos_i = bisect.bisect_left(m15.t, s["bos_t"])
-    start = max(0, min(ob_i - 15, n - 110))
+    n = len(c)
+    lvl_i = bisect.bisect_left(c.t, s["lvl_t"])
+    brk_i = bisect.bisect_left(c.t, s["brk_t"])
+    start = max(0, min(lvl_i - 10, n - 110))
     idx = range(start, n)
     fig, ax = plt.subplots(figsize=(10, 5.6), dpi=110)
     fig.patch.set_facecolor("#0b0b0f")
     ax.set_facecolor("#0b0b0f")
     for x, i in enumerate(idx):
-        col = "#26a69a" if m15.c[i] >= m15.o[i] else "#ef5350"
-        ax.vlines(x, m15.l[i], m15.h[i], color=col, linewidth=0.8)
-        ax.add_patch(Rectangle((x - 0.35, min(m15.o[i], m15.c[i])), 0.7,
-                               max(abs(m15.c[i] - m15.o[i]), 1e-12), color=col))
+        col = "#26a69a" if c.c[i] >= c.o[i] else "#ef5350"
+        ax.vlines(x, c.l[i], c.h[i], color=col, linewidth=0.8)
+        ax.add_patch(Rectangle((x - 0.35, min(c.o[i], c.c[i])), 0.7, max(abs(c.c[i] - c.o[i]), 1e-12), color=col))
     right = len(idx) + 12
-    x_ob = ob_i - start
-    lo, hi = s["zone"]
-    ax.add_patch(Rectangle((x_ob, lo), right - x_ob, hi - lo, facecolor="#7b3fe4", alpha=0.28, edgecolor="#b48cff"))
-    ax.text(right - 1, (lo + hi) / 2, "ORDER BLOCK", color="#d7c4ff", fontsize=8, ha="right", va="center")
-    if s["fvg"]:
-        ax.add_patch(Rectangle((x_ob, s["fvg"][0]), right - x_ob, s["fvg"][1] - s["fvg"][0],
+    xb = brk_i - start
+    ax.hlines(s["level"], max(0, lvl_i - start), right, color="#f0f0f0", linestyles="dashed", linewidth=1.2)
+    ax.text(max(0, lvl_i - start), s["level"], " LEVEL BREAKOUT", color="#f0f0f0", fontsize=7,
+            va="bottom" if s["dir"] == 1 else "top")
+    y = c.l[brk_i] if s["dir"] == 1 else c.h[brk_i]
+    ax.annotate("BREAKOUT", (xb, y), xytext=(xb, y - s["dir"] * 1.2 * s["atr"]), color="#ffd166", fontsize=7,
+                ha="center", arrowprops=dict(arrowstyle="->", color="#ffd166"))
+    if s.get("ob_zone"):
+        xo = bisect.bisect_left(c.t, s["ob_t"]) - start
+        z = s["ob_zone"]
+        ax.add_patch(Rectangle((xo, z[0]), right - xo, z[1] - z[0], facecolor="#7b3fe4", alpha=0.22, edgecolor="none"))
+        ax.text(right - 1, z[0], "OB", color="#d7c4ff", fontsize=7, ha="right", va="bottom")
+    if s.get("fvg"):
+        ax.add_patch(Rectangle((xb - 1, s["fvg"][0]), right - xb + 1, s["fvg"][1] - s["fvg"][0],
                                facecolor="#3fa7e4", alpha=0.18, edgecolor="none"))
-        ax.text(x_ob + 1, s["fvg"][1], "FVG", color="#9fd6ff", fontsize=7, va="bottom")
-    x_bos = bos_i - start
-    ax.hlines(s["bos_level"], max(0, x_bos - 25), x_bos, color="#bbbbbb", linestyles="dotted", linewidth=1)
-    ax.text(x_bos, s["bos_level"], " BOS", color="#bbbbbb", fontsize=7, va="bottom")
+        ax.text(xb, s["fvg"][1], " FVG", color="#9fd6ff", fontsize=7, va="bottom")
+    x0 = n - start - 1
     for lvl, col, lab in ((s["entry"], "#f5c542", "ENTRY"), (s["sl"], "#ef5350", "SL"), (s["tp"], "#26a69a", "TP")):
-        ax.hlines(lvl, x_ob, right, color=col, linewidth=1.1)
+        ax.hlines(lvl, x0 if s["mode"] != "retest" else xb, right, color=col, linewidth=1.1)
         ax.text(right + 0.5, lvl, f"{lab} {fp(lvl)}", color=col, fontsize=8, va="center")
     ax.set_xlim(-1, right + 14)
-    ax.set_title(f"{s['coin']}-PERP · M15 · {'LONG' if s['dir'] == 1 else 'SHORT'} · RR 1:{s['rr']:.1f}",
-                 color="white", fontsize=12)
+    ax.set_title(f"{s['coin']}-PERP · {s['tf']} · BREAKOUT {'LONG' if s['dir'] == 1 else 'SHORT'} · "
+                 f"RR 1:{s['rr']:.1f}", color="white", fontsize=12)
     ax.text(0.5, 0.94, "Not Financial Advice", transform=ax.transAxes, color="#ff6b6b", fontsize=7, ha="center")
     ax.tick_params(colors="#888888", labelsize=7)
     ax.set_xticks([])

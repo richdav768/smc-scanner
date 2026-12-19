@@ -1,5 +1,5 @@
 """
-KONFIGURASI SMC SCANNER v2
+KONFIGURASI SCANNER v3 — BREAKOUT
 ==========================
 Semua aturan strategi bisa diubah di sini tanpa menyentuh kode lain.
 Penjelasan tiap aturan ada di STRATEGI.md.
@@ -17,33 +17,46 @@ CONFIG = dict(
     m15_bars=500,                # ~5 hari M15
     m5_bars=288,                 # ~1 hari M5
 
-    # ---------------- Definisi struktur ----------------
-    swing_len=3,                 # swing = high/low tertinggi/terendah di antara 3 candle kiri & kanan
+    # ---------------- Strategi BREAKOUT (pemicu utama sinyal) ----------------
+    setup_tf="15m",              # "15m" (bias H1) atau "1h" (bias H4)
+    entry_mode="confirm",        # "confirm"  = tunggu retest level lalu candle close menolak → entry market
+                                 # "momentum" = entry market saat candle breakout close
+                                 # "retest"   = pasang limit di level yang ditembus
+    brk_lookback=48,             # level = high/low tertinggi/terendah 48 candle sebelumnya (range)
+    brk_level_age=6,             # level minimal terbentuk 6 candle sebelum breakout
+    brk_min_atr=1.2,             # candle breakout minimal 1.2x ATR (displacement)
+    brk_body_ratio=0.5,          # body minimal 50% dari panjang candle (close kuat)
+    brk_vol_mult=1.5,            # volume candle breakout minimal 1.5x rata-rata 20 candle
+    brk_max_age=16,              # breakout maksimal 16 candle lalu (mode confirm/retest)
+    brk_fail_atr=0.5,            # breakout gagal jika close kembali > 0.5x ATR ke dalam range
+    retest_tol_atr=0.15,         # harga dianggap retest jika masuk 0.15x ATR dari level
+    retest_sl_atr=1.0,           # mode retest: SL 1x ATR di balik level
+    confirm_window=3,            # mode confirm: retest harus terjadi dalam 3 candle terakhir
+    require_htf_bias=True,       # struktur TF bias harus searah breakout
+    swing_len=3,
     swing_len_m5=2,
-    breakout_by="close",         # BOS/CHoCH sah hanya jika CANDLE CLOSE menembus swing (bukan wick)
-    max_bos_age_m15=32,          # BOS M15 maksimal 32 candle (8 jam) lalu
-    ob_mode="wick",              # "wick" = zona OB high-low candle | "body" = open-close candle
-    ob_lookback=6,               # cari candle OB maksimal 6 candle sebelum titik awal impuls
-    fvg_min_atr=0.10,            # FVG minimal 0.1x ATR (abaikan gap mikro)
-    fvg_max_fill=0.5,            # FVG mati jika sudah terisi > 50% sebelum retest sekarang
-    displacement_atr=1.5,        # impuls sah jika ada candle >= 1.5x ATR atau meninggalkan FVG
-    require_sweep=False,         # True = wajib ada liquidity sweep sebelum impuls
+    breakout_by="close",         # struktur dihitung dari candle CLOSE (bukan wick)
+
+    # ---------------- Konfluensi sekunder (hanya menambah skor) ----------------
+    fvg_min_atr=0.10,            # FVG yang ditinggalkan candle breakout
+    compression_atr=5.0,         # range sebelum breakout <= 5x ATR = kompresi (bonus)
 
     # ---------------- Konteks HTF ----------------
-    use_premium_discount=True,   # long hanya di discount (<50%) range H4, short hanya di premium (>50%)
     pd_range_h4_bars=42,         # range H4 = high-low 7 hari terakhir
     block_htf_obstacle=True,     # tolak jika ada level kuat (PDH/PDL, swing H4) menghalangi sebelum TP
 
     # ---------------- Entry & exit ----------------
     min_rr=2.5,
     sl_buffer_atr=0.15,          # SL = ujung OB + 0.15x ATR
-    min_risk_atr=0.3,            # SL terlalu sempit = gampang kena noise
-    max_risk_atr=3.0,
-    max_entry_distance_atr=2.0,  # harga maksimal 2x ATR dari entry saat sinyal dikirim
-    entry_expiry_min=240,        # limit order batal jika tidak terisi dalam 4 jam
+    min_risk_atr=0.5,            # SL terlalu sempit = gampang kena noise
+    max_risk_atr=3.5,
+    max_entry_distance_atr=2.0,  # mode retest: harga maksimal 2x ATR dari level saat sinyal dikirim
+    max_rr=6.0,                  # target dibatasi maksimal 6R (level yang terlalu jauh jarang tercapai)
+    entry_expiry_min=240,        # limit order batal jika tidak terisi dalam 4 jam (setup M15)
     be_at_r=1.5,                 # geser SL ke entry (breakeven) saat profit +1.5R. 0 = nonaktif
-    max_trade_min=1440,          # tutup paksa trade yang berjalan > 24 jam
-    require_m5_confirm=False,    # True = hanya kirim jika sudah ada CHoCH M5 di zona
+    max_trade_min=1440,          # tutup paksa trade yang berjalan > 24 jam (setup M15)
+    h1_time_mult=3,              # setup H1: batas waktu limit & trade dikali 3 (12 jam / 72 jam)
+    slippage_pct=0.03,           # perkiraan slippage entry market (%)
     maker_fee=0.00015,           # fee Hyperliquid (dipakai di hitungan R bersih)
     taker_fee=0.00045,
 
@@ -60,7 +73,7 @@ CONFIG = dict(
     # ---------------- Sesi (jam WIB) ----------------
     sessions={"asia": (7, 14), "london": (14, 19), "newyork": (19, 28)},  # 28 = 04:00 besok
     trade_sessions=["london", "newyork"],
-    weekend_mode="strict",       # "strict" = Sabtu/Minggu wajib konfirmasi M5 & RR>=3 | "off" | "normal"
+    weekend_mode="strict",       # "strict" = Sabtu/Minggu hanya RR>=3 & skor +1 | "off" | "normal"
 
     # ---------------- Manajemen risiko ----------------
     equity_usd=0,                # isi modalmu (USD) agar ukuran posisi dihitung. 0 = tampilkan % saja
@@ -74,6 +87,6 @@ CONFIG = dict(
     news_block_min=30,           # tidak ada sinyal baru 30 menit sebelum s/d 30 menit sesudah rilis
 
     # ---------------- Lain-lain ----------------
-    min_score=5.0,               # skor minimal agar sinyal dikirim
+    min_score=4.5,               # skor minimal agar sinyal dikirim
     request_pause=0.35,          # jeda antar request API
 )

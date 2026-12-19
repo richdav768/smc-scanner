@@ -1,6 +1,6 @@
-# SMC Scanner v2 — Hyperliquid Perp
+# Breakout Scanner v3 — Hyperliquid Perp
 
-Bot sinyal SMC yang:
+Bot sinyal **breakout** (FVG/OB hanya penambah skor) yang:
 - scan tiap 15 menit dan **hanya mengirim setup baru**,
 - **melacak setiap sinyal sampai selesai**: entry terisi → BE → TP/SL/kadaluarsa,
 - mengirim **ringkasan harian** berisi win rate, R, profit factor, dan drawdown,
@@ -13,7 +13,7 @@ Aturan lengkap dan perintah versi baru ada di **STRATEGI.md**. Semua angka bisa 
 | File | Fungsi |
 |---|---|
 | `config.py` | Semua pengaturan strategi |
-| `smc_core.py` | Mesin analisa (dipakai live & backtest) |
+| `smc_core.py` | Mesin analisa breakout (dipakai live & backtest) |
 | `scanner.py` | Scanner live + pelacak + Telegram |
 | `backtest.py` | Uji strategi ke data historis |
 | `requirements.txt` | Library Python |
@@ -21,15 +21,19 @@ Aturan lengkap dan perintah versi baru ada di **STRATEGI.md**. Semua angka bisa 
 | `.github/workflows/backtest.yml` | Tombol untuk menjalankan backtest |
 | `state/` | Dibuat otomatis: sinyal aktif & `journal.csv` |
 
-## Upgrade dari v1 (repo yang sudah ada)
-1. **Hapus** `smc_scanner.py` yang lama (buka file → ikon ⋯ / tempat sampah → Commit).
-2. **Upload** `config.py`, `smc_core.py`, `scanner.py`, `backtest.py`, `STRATEGI.md`, `README.md`.
-3. Buka `.github/workflows/scan.yml` → ✏️ Edit → hapus semua isinya → tempel isi `scan.yml` baru → Commit.
-4. **Add file → Create new file** → nama `.github/workflows/backtest.yml` → tempel isinya → Commit.
-5. Secrets Telegram tetap sama, tidak perlu diubah.
+## Upgrade dari v2
+1. Di laptop, hapus file lama di Downloads, lalu unduh file baru. Pastikan namanya tanpa `(1)`.
+2. Upload `config.py`, `smc_core.py`, `scanner.py`, `backtest.py`, `STRATEGI.md`, `README.md`. File lama akan tertimpa.
+3. Ganti isi `.github/workflows/backtest.yml` dengan yang baru. `scan.yml` tidak berubah.
+4. Biarkan **SMC Scanner v2** tetap Disabled sampai backtest menemukan pengaturan yang tidak rugi.
 
 ## Langkah pertama: backtest dulu
-Buka tab **Actions → SMC Backtest → Run workflow** (45 hari, 20 koin). Hasilnya masuk Telegram dalam 3–8 menit.
+Buka tab **Actions → SMC Backtest → Run workflow**, lalu pilih mode **eksperimen**. Mode ini membandingkan
+M15 vs H1 × 3 cara entry (konfirmasi / momentum / retest) + variasi filter. M15 diuji 45 hari, H1 diuji
+180 hari. Hasilnya masuk Telegram dalam 10–25 menit.
+
+Kalau ada variasi bertanda ✅, ubah `setup_tf` dan `entry_mode` di `config.py` sesuai variasi itu.
+Lalu jalankan backtest mode **normal** untuk melihat detailnya, sebelum mengaktifkan scanner lagi.
 File detail per trade ada di bagian **Artifacts** di halaman run tersebut.
 
 Cara membaca:
@@ -38,9 +42,8 @@ Cara membaca:
 - **DD** = penurunan terdalam (dalam R). Dengan risiko 1%, DD −8R = modal turun sekitar 8%.
 - Kurang dari 30 trade = belum bisa disimpulkan.
 
-Kalau hasilnya negatif, ubah `config.py` lalu backtest ulang. Contohnya: naikkan `min_score`, set
-`require_btc_alignment=True`, atau ubah `trade_sessions`. Ubah satu hal setiap kali supaya
-pengaruhnya kelihatan.
+Kalau semua variasi negatif, jangan terus mengutak-atik angka sampai hijau (itu overfitting).
+Lebih baik evaluasi ulang ide strateginya.
 
 ## Jadwal & kuota GitHub
 - Repo **private**: jadwal default 14:00–03:59 WIB (sesi London & NY), sekitar 1.700 menit/bulan.
