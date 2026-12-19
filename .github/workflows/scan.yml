@@ -1,27 +1,42 @@
-name: SMC Scanner Hyperliquid
+name: SMC Scanner v2
 
 on:
   schedule:
-    - cron: "3 */3 * * *"
+    # Tiap 15 menit, 07:00-20:59 UTC = 14:00-03:59 WIB (sesi London & New York).
+    # Muat di kuota gratis repo PRIVATE (~1.700 dari 2.000 menit/bulan).
+    # Jika repo PUBLIC (menit gratis tak terbatas), boleh ganti jadi: "*/15 * * * *"
+    - cron: "*/15 7-20 * * *"
   workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: smc-scanner
+  cancel-in-progress: false
 
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
       - run: pip install -r requirements.txt
-      - run: python smc_scanner.py
+      - run: python scanner.py
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-      - uses: actions/upload-artifact@v4
+      - name: Simpan state (sinyal aktif & jurnal)
         if: always()
-        with:
-          name: hasil-scan
-          path: out/
-          retention-days: 14
+        run: |
+          git config user.name "smc-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state/ || exit 0
+          git diff --cached --quiet && exit 0
+          git commit -q -m "update state [skip ci]"
+          git pull -q --rebase --autostash || true
+          git push -q
