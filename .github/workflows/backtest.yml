@@ -3,6 +3,11 @@ name: SMC Backtest
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: "normal = config sekarang | eksperimen = uji 10 varian sekaligus"
+        type: choice
+        options: [normal, eksperimen]
+        default: eksperimen
       days:
         description: "Jumlah hari (maks 50)"
         default: "45"
@@ -13,7 +18,7 @@ on:
 jobs:
   backtest:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,7 +26,10 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: pip install -r requirements.txt
-      - run: python backtest.py --days ${{ github.event.inputs.days }} --coins ${{ github.event.inputs.coins }}
+      - run: |
+          EXTRA=""
+          if [ "${{ github.event.inputs.mode }}" = "eksperimen" ]; then EXTRA="--experiments"; fi
+          python backtest.py --days ${{ github.event.inputs.days }} --coins ${{ github.event.inputs.coins }} $EXTRA
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
