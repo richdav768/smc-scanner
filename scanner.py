@@ -37,6 +37,7 @@ STATE_FILE = os.path.join(STATE_DIR, "state.json")
 JOURNAL = os.path.join(STATE_DIR, "journal.csv")
 NEWS_FEED = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 FNG_API = "https://api.alternative.me/fng/?limit=1"
+DOMINANCE_API = "https://api.coingecko.com/api/v3/global"
 BULAN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
 SIDE = {1: "LONG 🟢", -1: "SHORT 🔴"}
 LBL = {1: "🟢", -1: "🔴", 0: "⚪"}
@@ -142,6 +143,20 @@ def news_events(now_ms, hours_ahead=3):
     return out
 
 
+def btc_dominance(st, now_ms):
+    """Dominance BTC sekarang + perubahan ~24 jam (snapshot disimpan di state)."""
+    try:
+        dom = requests.get(DOMINANCE_API, timeout=15).json()["data"]["market_cap_percentage"]["btc"]
+    except Exception:
+        return None, None
+    hist = st.setdefault("dominance", [])
+    if not hist or now_ms - hist[-1][0] >= 55 * 60_000:
+        hist.append([now_ms, dom])
+    st["dominance"] = hist = [h for h in hist if now_ms - h[0] <= 30 * 3_600_000]
+    old = [h for h in hist if now_ms - h[0] >= 20 * 3_600_000]
+    return dom, (dom - old[0][1]) if old else None
+
+
 def fear_greed():
     try:
         d = requests.get(FNG_API, timeout=15).json()["data"][0]
@@ -215,6 +230,13 @@ def oi_change(st, coin, now_ms, cfg, info):
 
 def extra_score(s, cfg):
     d, sc, notes = s["dir"], 0.0, []
+    dch = s.get("dom_chg")
+    if s["coin"] != "BTC" and dch is not None and abs(dch) >= 0.5:
+        if (dch > 0 and d == 1) or (dch < 0 and d == -1):
+            sc -= 0.5
+            notes.append(f"Dominance BTC {dch:+.1f} poin/24j — {'altcoin cenderung lemah' if dch > 0 else 'altcoin cenderung kuat'}")
+        else:
+            sc += 0.3
     corr = max(0.0, s["corr"])
     sc += corr * ((1.5 if s["btc_h1_ok"] else -2.0) + (0.5 if s["btc_m15_ok"] else -0.5))
     sc += 0.6 * (s["rs"] * d > 0)
@@ -273,6 +295,9 @@ def signal_text(s, info, btc, cfg, news):
     perp = f"💰 Funding {s['funding'] * 100:+.4f}%/jam"
     if s["oi_chg"] is not None:
         perp += f" · OI {s['oi_chg']:+.1f}% (1j)"
+    if s.get("dom") is not None:
+        dch = "" if s.get("dom_chg") is None else f" ({s['dom_chg']:+.1f} poin/24j)"
+        perp += f" · Dominance BTC {s['dom']:.1f}%{dch}"
     lines.append(perp)
     plan = f"🧭 Sesi {s['session'].title()} · "
     plan += f"SL→BE di +{cfg['be_at_r']:g}R · " if cfg["be_at_r"] else ""
@@ -317,6 +342,9 @@ def daily_summary(st, now_ms, btc, notifier, demo):
         fg = fear_greed()
         if fg:
             lines.append(f"😨 Fear & Greed: {fg}")
+        dom, dch = btc_dominance(st, now_ms)
+        if dom is not None:
+            lines.append(f"👑 Dominance BTC {dom:.1f}%" + ("" if dch is None else f" ({dch:+.1f} poin/24j)"))
     lines += [
         fmt_stats("Kemarin", [r for r in rows if r["exit_wib"].startswith(yday)]),
         fmt_stats("30 hari", [r for r in rows if r["exit_wib"] >= d30]),
@@ -368,6 +396,7 @@ def run(demo=False, telegram=True, now_ms=None, client=None, cfg=None):
     if not reason and btc["shock"] and cfg["require_btc_alignment"]:
         reason = "BTC sedang shock"
 
+    dom, dom_chg = (None, None) if demo else btc_dominance(st, now_ms)
     uni = client.universe(cfg)
     infos = {u["coin"]: u for u in uni}
     for u in uni:                                   # simpan snapshot OI tiap run
@@ -407,6 +436,7 @@ def run(demo=False, telegram=True, now_ms=None, client=None, cfg=None):
             if weekend and cfg["weekend_mode"] == "strict" and not (s["m5_confirmed"] and s["rr"] >= 3):
                 continue
             s["funding"] = info["funding"]
+            s["dom"], s["dom_chg"] = dom, dom_chg
             s["oi_chg"], s["px_chg"] = oi_change(st, coin, now_ms, cfg, info)
             extra, s["notes"] = extra_score(s, cfg)
             s["score"] = core.base_score(s) + extra
@@ -429,8 +459,11 @@ def run(demo=False, telegram=True, now_ms=None, client=None, cfg=None):
             continue
         try:
             spread, depth = client.book(s["coin"])
-        except Exception:
-            spread, depth = None, 0
+        except Exception as ex:                     # data orderbook gagal dibaca: jangan diam-diam buang sinyal
+            print(f"[liq] {s['coin']}: orderbook tidak terbaca ({ex})")
+            s["notes"].append("Likuiditas orderbook tidak bisa dicek — cek spread manual")
+            picks.append(s)
+            continue
         if spread is None or spread > cfg["max_spread_pct"] or depth < cfg["min_depth_usd"]:
             print(f"[liq] {s['coin']} dilewati: spread {spread}, depth {depth:,.0f}")
             continue

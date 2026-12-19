@@ -31,7 +31,8 @@ Dokumen ini punya dua isi:
 > **Filter konteks**
 > - Struktur H1 searah. Long hanya di area discount (<50% range H4 7 hari), short hanya di premium.
 > - Tolak setup jika level kuat (PDH/PDL, swing H4, ujung range) menghalangi sebelum RR 2.5 tercapai.
-> - BTC: bias H1 dan M15, korelasi tiap koin ke BTC, kekuatan relatif 6 jam. Jika BTC bergerak ≥2×ATR
+> - BTC: bias H1 dan M15, korelasi tiap koin ke BTC, kekuatan relatif 6 jam, dan dominance BTC 24 jam
+>   (naik = altcoin long dikurangi skornya). Jika BTC bergerak ≥2×ATR
 >   dalam 1 jam, lewati setup yang melawan arah BTC.
 > - Perp: funding terlalu tinggi searah posisi (>0,01%/jam) mengurangi skor. Perubahan open interest
 >   1 jam dipakai sebagai konfirmasi.
@@ -48,7 +49,7 @@ Dokumen ini punya dua isi:
 >   tinggi. Berhenti setelah 3× SL dalam sehari.
 >
 > **Pembuktian**
-> - Backtest dengan aturan yang identik dengan versi live: candle demi candle, tanpa melihat masa depan,
+> - Backtest dengan aturan deteksi & manajemen yang sama dengan versi live: candle demi candle, tanpa melihat masa depan,
 >   pakai fee, dan asumsi konservatif (SL dan TP di candle yang sama dihitung SL).
 > - Lacak setiap sinyal live sampai selesai, catat di jurnal, dan kirim ringkasan harian
 >   (win rate, rata-rata R, profit factor, drawdown).

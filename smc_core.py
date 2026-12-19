@@ -1,6 +1,7 @@
 """
 SMC CORE v2 — data, struktur pasar, deteksi setup, manajemen trade, chart.
-Dipakai bersama oleh scanner.py (live) dan backtest.py, jadi aturan live = aturan backtest.
+Dipakai bersama oleh scanner.py (live) dan backtest.py: aturan deteksi setup & manajemen trade sama.
+Perbedaan: live melacak pakai candle M5, backtest pakai M15; backtest tidak memakai funding/OI/orderbook/M5.
 """
 from __future__ import annotations
 
@@ -376,6 +377,9 @@ def find_setup(coin, m15: Candles, h1: Candles, cfg):
             lvl = max(m15.h[p] for p in prior)
             sweep = m15.h[L] > lvl and min(m15.c[L], m15.c[min(L + 1, n - 1)]) < lvl
 
+    if cfg.get("require_sweep") and not sweep:
+        return None
+
     # 4) Entry & SL
     atr_now = a[-1]
     confluence = bool(fvg and fvg[0] <= zone[1] + 0.5 * atr_now and fvg[1] >= zone[0] - 0.5 * atr_now)
@@ -417,9 +421,10 @@ def find_setup(coin, m15: Candles, h1: Candles, cfg):
         strong.add(r_lo)
     levels = sorted((x for x in strong | minor if (x - entry) * d > 0), key=lambda x: (x - entry) * d)
     tp = rr = None
+    fee_r = 2 * cfg["maker_fee"] * entry / risk   # entry & TP limit (maker)
     for lvl in levels:
         t = lvl - d * 0.05 * atr_now        # TP sedikit sebelum level (front-run)
-        r = (t - entry) * d / risk
+        r = (t - entry) * d / risk - fee_r  # RR BERSIH setelah fee
         if r >= cfg["min_rr"]:
             tp, rr = t, r
             break
@@ -480,7 +485,7 @@ def base_score(s):
 
 
 # =============================================================================
-# MANAJEMEN TRADE (identik untuk live tracker & backtest)
+# MANAJEMEN TRADE (fungsi yang sama untuk live tracker & backtest)
 # =============================================================================
 def new_trade(s):
     return dict(id=s["id"], coin=s["coin"], dir=s["dir"], entry=s["entry"], sl=s["sl"], sl0=s["sl"],

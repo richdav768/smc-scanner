@@ -4,7 +4,8 @@ Bot sinyal SMC yang:
 - scan tiap 15 menit dan **hanya mengirim setup baru**,
 - **melacak setiap sinyal sampai selesai**: entry terisi → BE → TP/SL/kadaluarsa,
 - mengirim **ringkasan harian** berisi win rate, R, profit factor, dan drawdown,
-- punya **backtest** dengan aturan yang sama persis dengan versi live.
+- punya **backtest** dengan aturan deteksi setup & manajemen trade yang sama dengan versi live
+  (bedanya: backtest pakai candle M15, tanpa funding/OI/orderbook/konfirmasi M5/batas slot).
 
 Aturan lengkap dan perintah versi baru ada di **STRATEGI.md**. Semua angka bisa diatur di **config.py**.
 

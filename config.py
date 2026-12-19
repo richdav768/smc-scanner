@@ -27,6 +27,7 @@ CONFIG = dict(
     fvg_min_atr=0.10,            # FVG minimal 0.1x ATR (abaikan gap mikro)
     fvg_max_fill=0.5,            # FVG mati jika sudah terisi > 50% sebelum retest sekarang
     displacement_atr=1.5,        # impuls sah jika ada candle >= 1.5x ATR atau meninggalkan FVG
+    require_sweep=False,         # True = wajib ada liquidity sweep sebelum impuls
 
     # ---------------- Konteks HTF ----------------
     use_premium_discount=True,   # long hanya di discount (<50%) range H4, short hanya di premium (>50%)
