@@ -1,9 +1,8 @@
 name: SMC Scanner v2
 
 on:
-    # Tiap 15 menit (v2), 07:00-20:59 UTC = 14:00-03:59 WIB (sesi London & New York).
-    # Muat di kuota gratis repo PRIVATE (~1.700 dari 2.000 menit/bulan).
-    # Jika repo PUBLIC (menit gratis tak terbatas), boleh ganti jadi: "*/15 * * * *"
+  # Dipicu dari cron-job.org tiap 15 menit, 14:00-03:45 WIB.
+  # Bisa juga dijalankan manual lewat tombol "Run workflow".
   workflow_dispatch:
 
 permissions:
