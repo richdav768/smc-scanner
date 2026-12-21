@@ -1,8 +1,9 @@
-# Breakout Scanner v3.2 — Hyperliquid Perp
+# Breakout Scanner v3.3 — Hyperliquid Perp
 
 Bot sinyal **breakout** (FVG/OB hanya penambah skor) yang:
 - scan tiap 15 menit dan hanya mengirim setup baru, dengan chart,
 - memberi setiap sinyal **grade A / AA / AAA** dan **1 paragraf analisis** (inti kenapa layak entry),
+- menyaring **false break / liquidity sweep** (v3.3): konfirmasi close, SMT divergence vs BTC/ETH, SL di balik struktur,
 - melacak setiap sinyal sampai selesai: entry terisi → BE → partial/trailing → TP/SL/kadaluarsa,
 - mengirim ringkasan harian berisi win rate, R, profit factor, dan drawdown,
 - punya **backtest portofolio** (semua koin bersamaan, dengan batas risiko) + uji data baru 70/30 + grafik equity.
@@ -18,8 +19,26 @@ Strategi lengkap dan perintah versi terbaru ada di **STRATEGI.md**. Semua angka 
 | `backtest.py` | Backtest portofolio & mode eksperimen |
 | `requirements.txt` | Library Python |
 | `.github/workflows/scan.yml` | Jadwal scan tiap 15 menit |
-| `.github/workflows/backtest.yml` | Tombol untuk menjalankan backtest |
+| `.github/workflows/backtest.yml` | Tombol untuk menjalankan backtest (mode normal / eksperimen / eksperimen_v33) |
 | `state/` | Dibuat otomatis: sinyal aktif, `journal.csv`, dan `grades.csv` (v3.2) |
+
+## Upgrade dari v3.2 ke v3.3 (anti false-break)
+1. Hapus dulu file lama di folder Downloads laptop, lalu unduh file baru. Pastikan namanya tanpa `(1)`.
+2. Di GitHub, upload `config.py`, `smc_core.py`, `scanner.py`, `backtest.py`, `STRATEGI.md`, `README.md` ke
+   halaman utama repo (bukan ke folder).
+3. Buka `.github/workflows/backtest.yml` → ✏️ Edit → ganti seluruh isinya dengan `backtest.yml` v3.3 → Commit.
+   (Ini menambah pilihan mode `eksperimen_v33`.)
+4. **Jangan ubah** `scan.yml`, `requirements.txt`, dan folder `state/`.
+5. Tes: **Actions → SMC Scanner v2 → Run workflow** → harus centang hijau.
+6. Lalu **Actions → SMC Backtest → Run workflow → mode `eksperimen_v33`** untuk membuktikan fitur baru.
+
+**Mematikan fitur v3.3** (kembali persis ke v3.2) di `config.py`:
+```
+confirm_closes=0,
+smt_mode="off",
+sl_mode="atr",
+```
+Bisa juga dimatikan satu per satu. Detail ada di **STRATEGI.md bagian 5**.
 
 ## Upgrade dari v3.1 ke v3.2 (grade + analisis)
 1. Di laptop, hapus dulu file lama di folder Downloads, lalu unduh file baru. Pastikan namanya tanpa `(1)`.

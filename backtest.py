@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-BACKTEST v3.2 — strategi BREAKOUT, simulasi PORTOFOLIO
+BACKTEST v3.3 — strategi BREAKOUT, simulasi PORTOFOLIO
 ======================================================
 Menguji aturan yang sama dengan scanner live (smc_core.find_breakout + step_trade), candle demi candle,
 tanpa melihat masa depan, dan SEMUA KOIN BERSAMAAN seperti di live:
@@ -17,7 +17,8 @@ Pelacakan: backtest pakai candle TF setup (M15/H1); live pakai M5.
 Data: Hyperliquid hanya menyimpan 5000 candle terakhir → M15 ±50 hari, H1 ±185 hari.
 
   python backtest.py                    # config sekarang, laporan lengkap + grafik equity
-  python backtest.py --experiments      # bandingkan 11 varian
+  python backtest.py --experiments      # bandingkan 11 varian (eksperimen lama, fitur v3.3 dimatikan)
+  python backtest.py --experiments v33  # v3.3: uji konfirmasi close, SMT, dan SL struktur satu per satu
   python backtest.py --demo --experiments
 """
 from __future__ import annotations
@@ -40,7 +41,8 @@ SETUP_KEYS = ("setup_tf", "entry_mode", "brk_lookback", "brk_level_age", "brk_mi
               "brk_vol_mult", "brk_max_age", "brk_fail_atr", "retest_tol_atr", "retest_sl_atr", "confirm_window",
               "require_htf_bias", "swing_len", "breakout_by", "fvg_min_atr", "compression_atr", "pd_range_h4_bars",
               "block_htf_obstacle", "min_rr", "max_rr", "sl_buffer_atr", "min_risk_atr", "max_risk_atr",
-              "max_entry_distance_atr", "maker_fee", "taker_fee", "h1_bars", "regime_er_bars", "regime_vol_bars")
+              "max_entry_distance_atr", "maker_fee", "taker_fee", "h1_bars", "regime_er_bars", "regime_vol_bars",
+              "confirm_closes", "smt_mode", "smt_min_corr", "btc_corr_bars", "sl_mode", "sl_sweep_buffer_atr")
 _CACHE = {}
 
 M15R = dict(setup_tf="15m", entry_mode="retest")
@@ -60,6 +62,19 @@ EXPERIMENTS = [
                                                                  risk_by_score=True, top_n_by_volume=30)),
 ]
 
+# v3.3: fitur anti false-break dimatikan → perilaku v3.2. Dipakai di eksperimen lama supaya artinya tidak berubah.
+OFF33 = dict(confirm_closes=0, smt_mode="off", sl_mode="atr")
+# v3.3: uji tiap fitur baru satu per satu (di atas pengaturan config sekarang, termasuk exit partial)
+EXPERIMENTS_V33 = [
+    ("v3.2 · tanpa fitur baru (pembanding)", dict(OFF33)),
+    ("+ Konfirmasi 1 close", dict(OFF33, confirm_closes=1)),
+    ("+ Konfirmasi 2 close", dict(OFF33, confirm_closes=2)),
+    ("+ SMT filter (BTC/ETH)", dict(OFF33, smt_mode="filter")),
+    ("+ SL di balik struktur + buffer anti-sweep", dict(OFF33, sl_mode="structure")),
+    ("v3.3 lengkap (konfirmasi 2 + SMT + SL struktur)", dict(confirm_closes=2, smt_mode="filter", sl_mode="structure")),
+    ("v3.3 ringan (konfirmasi 1 + SMT + SL struktur)", dict(confirm_closes=1, smt_mode="filter", sl_mode="structure")),
+]
+
 
 # -----------------------------------------------------------------------------
 # Simulasi
@@ -68,13 +83,14 @@ def _bias_series(h1, cfg):
     return h1 if cfg["setup_tf"] == "15m" else h1.resample(core.MS["4h"])
 
 
-def cached_setup(coin, i, ltf, h1, close_t, cfg):
-    """find_breakout tanpa filter rezim (filter rezim dicek terpisah agar cache bisa dipakai ulang)."""
+def cached_setup(coin, i, ltf, h1, close_t, cfg, ref=None):
+    """find_breakout tanpa filter rezim (filter rezim dicek terpisah agar cache bisa dipakai ulang).
+    ref = deret penuh koin pembanding SMT; find_breakout hanya membaca candle <= candle terakhir koin."""
     key = (coin, i, tuple(cfg.get(k) for k in SETUP_KEYS))
     if key not in _CACHE:
         ctx = h1.upto(close_t, cfg["h1_bars"])
         _CACHE[key] = core.find_breakout(coin, ltf.slice(i - WARM + 1, i + 1), _bias_series(ctx, cfg), ctx,
-                                         dict(cfg, use_regime_filter=False))
+                                         dict(cfg, use_regime_filter=False), ref=ref)
     return _CACHE[key]
 
 
@@ -96,6 +112,8 @@ def simulate(data, cfg, portfolio=True):
         return [], (0, 0)
     btc_ltf = data["btc_m15"] if tf15 else data["btc_h1"]
     btc_h1 = data["btc_h1"]
+    eth = data["coins"].get("ETH")                       # v3.3: pembanding SMT untuk BTC
+    eth_ltf = (eth[0] if tf15 else eth[1]) if eth else None
     tf = core.MS["15m"] if tf15 else core.MS["1h"]
     timeline = sorted({t for ltf, _, _ in series.values() for t in ltf.t[WARM:]})
     open_tr, done, seen = {}, [], set()
@@ -133,7 +151,7 @@ def simulate(data, cfg, portfolio=True):
             i = idx.get(t)
             if i is None or i < WARM:
                 continue
-            s = cached_setup(coin, i, ltf, h1, close_t, cfg)
+            s = cached_setup(coin, i, ltf, h1, close_t, cfg, ref=eth_ltf if coin == "BTC" else btc_ltf)
             if not s or s["id"] in seen:
                 continue
             if cfg["use_regime_filter"] and (s["er"] < cfg["regime_er_min"] or s["vol_ratio"] < cfg["regime_vol_min"]):
@@ -208,12 +226,15 @@ def fmt_line(title, st):
             f"total {st['total_r']:+.1f}R · PF {pf} · DD {st['max_dd']:.1f}R")
 
 
-def run_experiments(data, base_cfg, days):
+def run_experiments(data, base_cfg, days, which="lama"):
     rows = []
-    for name, over in EXPERIMENTS:
+    exps, pre = (EXPERIMENTS_V33, {}) if which == "v33" else (EXPERIMENTS, OFF33)
+    for name, over in exps:
         over = dict(over)
         portfolio = over.pop("_portfolio", True)
-        cfg = dict(base_cfg, **over)
+        cfg = dict(base_cfg)
+        cfg.update(pre)
+        cfg.update(over)
         trades, span = simulate(data, cfg, portfolio)
         sm = summarize(trades, span, cfg)
         rows.append((name, sm, portfolio))
@@ -221,7 +242,8 @@ def run_experiments(data, base_cfg, days):
     ref = rows[0]
     ranked = sorted(rows[1:], key=lambda r: r[1]["is_"].get("avg_r", -9) if r[1]["is_"].get("n", 0) >= 20 else -9,
                     reverse=True)
-    out = [f"<b>🔬 EKSPERIMEN v3.2 — M15 {days} hari · simulasi portofolio</b>",
+    title = "anti false-break v3.3" if which == "v33" else "M15"
+    out = [f"<b>🔬 EKSPERIMEN v3.3 — {title} {days} hari · simulasi portofolio</b>",
            f"IS = {IS_FRACTION:.0%} data awal (latihan) · OOS = {1 - IS_FRACTION:.0%} data akhir (ujian).",
            "Diurutkan dari rata-rata R di IS. ✅ = positif di IS DAN OOS (OOS ≥ 10 trade).", ""]
     for name, sm, _ in [ref] + ranked:
@@ -285,7 +307,7 @@ def full_report(trades, span, cfg, n_coins, demo, t0):
     a, i, o, done = sm["all"], sm["is_"], sm["oos"], sm["done"]
     w = bool(cfg.get("risk_by_score"))
     R = lambda t: t["r"] * (t.get("risk_mult", 1.0) if w else 1.0)
-    lines = [f"<b>🧪 BACKTEST v3.2 — {cfg['setup_tf']} · entry {cfg['entry_mode']} · exit {cfg['exit_mode']} · "
+    lines = [f"<b>🧪 BACKTEST v3.3 — {cfg['setup_tf']} · entry {cfg['entry_mode']} · exit {cfg['exit_mode']} · "
              f"{sm['days']:.0f} hari · {n_coins} koin{' (DEMO)' if demo else ''}</b>",
              "Simulasi portofolio (maks slot, korelasi, rem harian)" + (" · R tertimbang skor" if w else ""), "",
              fmt_line("Total", a)]
@@ -329,7 +351,7 @@ def full_report(trades, span, cfg, n_coins, demo, t0):
             groups["Sesi " + t["session"]].append(t)
             groups["Searah BTC" if t.get("btc_ok") else "Melawan BTC"].append(t)
             groups["Pasar trending (ER≥0.3)" if t.get("er", 0) >= 0.3 else "Pasar choppy (ER<0.3)"].append(t)
-            for tag in ("FVG", "OB", "Sweep", "Kompresi"):
+            for tag in ("FVG", "OB", "Sweep", "Kompresi", "SMT✓"):
                 groups[f"{tag} {'ada' if tag in t['setup'] else 'tidak'}"].append(t)
         lines += ["", "<b>Rincian kelompok</b>"]
         for name in sorted(groups):
@@ -364,7 +386,8 @@ def main():
     ap.add_argument("--coins", type=int, default=CONFIG["top_n_by_volume"])
     ap.add_argument("--demo", action="store_true")
     ap.add_argument("--no-telegram", action="store_true")
-    ap.add_argument("--experiments", action="store_true")
+    ap.add_argument("--experiments", nargs="?", const="lama", default=None,
+                    help="tanpa nilai = eksperimen lama · v33 = uji fitur anti false-break v3.3")
     a = ap.parse_args()
     cfg = dict(CONFIG, top_n_by_volume=a.coins)
     days, days_h1 = min(a.days, 50), min(a.days_h1, 185)
@@ -392,7 +415,7 @@ def main():
     os.makedirs(OUT_DIR, exist_ok=True)
     notifier = Notifier(not a.no_telegram)
     if a.experiments:
-        text = run_experiments(data, cfg, days) + f"\n<i>Durasi {time.time() - t0:.0f} detik.</i>"
+        text = run_experiments(data, cfg, days, a.experiments) + f"\n<i>Durasi {time.time() - t0:.0f} detik.</i>"
         with open(os.path.join(OUT_DIR, "experiments_report.txt"), "w") as f:
             f.write(text.replace("<b>", "").replace("</b>", "").replace("<i>", "").replace("</i>", ""))
         notifier.send(text)

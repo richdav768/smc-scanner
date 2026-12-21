@@ -1,4 +1,4 @@
-# Strategi & Perintah — Breakout Scanner v3.2
+# Strategi & Perintah — Breakout Scanner v3.3
 
 Dokumen ini punya tiga isi:
 1. **Riwayat hasil uji**, supaya jelas kenapa strateginya seperti sekarang.
@@ -15,6 +15,7 @@ Dokumen ini punya tiga isi:
 | v3 | **Breakout** sebagai pemicu, FVG/OB sebagai skor | 1 dari 10 positif dan stabil: **M15 · limit di retest**, 126 trade, +0,24R, PF 1,38 (tanpa batas portofolio) |
 | v3.1 | Kandidat v3 + simulasi portofolio, uji data baru 70/30, partial/trailing, filter rezim, risiko ikut skor, 30 koin | 7 variasi ✅. Dipilih **partial 50% + trailing**: sekitar 100 trade/50 hari, win 27%, +0,39R/trade, PF 1,66, DD −12R |
 | v3.2 | **Grade A/AA/AAA** + 1 paragraf analisis & alasan entry di setiap sinyal. Logika sinyal tidak berubah | Grade baru label, belum terbukti. Cek bagian "Apakah grade berguna?" di backtest normal |
+| v3.3 | **Anti false-break**: konfirmasi 2 close, SMT divergence vs BTC/ETH, SL di balik struktur + buffer anti-sweep | *Jalankan backtest mode `eksperimen_v33`*. Sinyal jadi lebih sedikit |
 
 Pelajaran yang dipegang:
 - Pilih pengaturan berdasarkan data latihan (IS).
@@ -56,6 +57,15 @@ Pelajaran yang dipegang:
 > - Perp: funding crowded mengurangi skor, OI sebagai konfirmasi, spread dan kedalaman orderbook dicek.
 > - Sesi London dan New York saja. Akhir pekan lebih ketat. Tidak ada sinyal ±30 menit di sekitar rilis data.
 >
+> **Anti false-break / liquidity sweep (v3.3, bisa dimatikan satu per satu)**
+> - Konfirmasi: 2 candle setelah breakout wajib close tetap di luar range. Kalau close kembali ke dalam, anggap sweep.
+> - SMT divergence: kalau koin menembus high (long) atau low (short) range, koin pembanding (BTC untuk altcoin,
+>   ETH untuk BTC) harus ikut menembus high/low-nya di periode yang sama. Kalau tidak, dan korelasinya ≥0,7,
+>   tolak setup karena kemungkinan besar cuma sweep.
+> - SL di balik support/resistance sebelumnya: long di bawah swing low terakhir sebelum breakout, short di atas
+>   swing high terakhir, ditambah buffer 0,25×ATR. Dipakai hanya kalau lebih jauh dari SL standar dan risiko
+>   masih ≤3,5×ATR. Kalau terlalu jauh, pakai SL standar dan sebutkan di sinyal.
+>
 > **Grade & penjelasan (v3.2, hanya label, tidak memfilter sinyal)**
 > - Setiap sinyal diberi grade: AAA (skor ≥7, ≥2 konfluensi, searah BTC, tanpa peringatan),
 >   AA (skor ≥5,5), A (sisanya). Melawan BTC dengan korelasi ≥0,5 → maksimal A. Ada peringatan → maksimal AA.
@@ -85,6 +95,9 @@ Pelajaran yang dipegang:
 | **Breakout** | Close melewati high/low 48 candle, level berumur ≥6 candle | `brk_lookback`, `brk_level_age` |
 | Kualitas breakout | Candle ≥1,2×ATR, body ≥50%, volume ≥1,5× | `brk_min_atr`, `brk_body_ratio`, `brk_vol_mult` |
 | Breakout gagal | Close kembali >0,5×ATR ke dalam range | `brk_fail_atr` |
+| Konfirmasi (v3.3) | 2 candle setelah breakout close tetap di luar range | `confirm_closes` (0 = mati) |
+| SMT (v3.3) | Pembanding (BTC/ETH) ikut menembus high/low-nya; divergence + korelasi ≥0,7 = tolak | `smt_mode` (`filter`/`info`/`off`), `smt_min_corr` |
+| SL struktur (v3.3) | Di balik swing low/high terakhir sebelum breakout + 0,25×ATR, maks 3,5×ATR | `sl_mode` (`structure`/`atr`), `sl_sweep_buffer_atr` |
 | Bias | Struktur TF bias searah | `require_htf_bias` |
 | Entry | `retest` (default) / `confirm` / `momentum` | `entry_mode`, `retest_tol_atr`, `retest_sl_atr` |
 | TP | Level likuiditas pertama dengan RR bersih ≥2.5, maksimal 6R | `min_rr`, `max_rr` |
@@ -129,7 +142,38 @@ Grade tiap sinyal dicatat di `state/grades.csv`. `journal.csv` tidak diubah supa
 funding/OI/dominance (tidak ada data historis), jadi sedikit berbeda dari live. Setelah ≥30 trade live,
 gabungkan `grades.csv` dengan `journal.csv` (kolom `id`) untuk cek hasil per grade.
 
-## 5. Batasan yang tetap ada
+## 5. Anti false-break / liquidity sweep (v3.3)
+
+**Masalahnya:** banyak "breakout" sebenarnya cuma liquidity sweep. Harga menembus level untuk mengambil stop loss
+yang menumpuk di sana, lalu berbalik. Trader yang entry di breakout terjebak.
+
+**Tiga lapis pertahanan baru** (semua bisa dimatikan di `config.py`; kalau ketiganya dimatikan, bot sama persis
+dengan v3.2, dan sudah dites: semua pesan Telegram identik byte per byte):
+
+| Lapis | Cara kerja | Kenapa membantu |
+|---|---|---|
+| 1. Konfirmasi close | Bot menunggu 2 candle M15 setelah breakout. Keduanya harus close tetap di luar range. | Sweep biasanya langsung balik masuk range dalam 1–2 candle. Breakout asli bertahan. |
+| 2. SMT divergence | Koin menembus high/low range-nya. Apakah BTC (atau ETH untuk BTC) juga menembus high/low-nya sendiri sejak candle breakout? Kalau tidak, dan korelasinya ≥0,7, setup ditolak. | Ini konsep SMT ala ICT: kalau aset yang berkorelasi tidak ikut, pergerakan itu kemungkinan cuma "perburuan stop" di satu koin. |
+| 3. SL di balik struktur | SL ditaruh di balik swing low/high terakhir sebelum breakout (support/resistance yang melindungi breakout), ditambah buffer 0,25×ATR. | Sapuan likuiditas biasanya menyentuh sedikit di balik support/resistance. Buffer membuat SL tidak ikut tersapu. |
+
+**Konsekuensi yang perlu kamu tahu (jujur):**
+- **Sinyal jadi lebih sedikit.** Di data simulasi, jumlah setup turun sekitar 70–75%. Angka asli baru ketahuan
+  dari backtest dengan data Hyperliquid.
+- **SL lebih lebar → RR lebih kecil.** Karena RR minimal tetap 2,5, banyak setup dengan SL struktur gugur karena
+  TP-nya tidak cukup jauh. Ukuran posisi otomatis mengecil, jadi risiko dalam dolar tetap 1%.
+- **Konfirmasi bisa membuat entry terlewat.** Kalau harga sudah retest saat bot masih menunggu konfirmasi, setup
+  dilewati (bot tidak mengejar harga).
+- Di eksperimen v3, entry `confirm` (tunggu retest lalu candle menolak) tidak lolos uji. Konfirmasi v3.3 berbeda
+  (entry tetap limit di retest), tapi tetap **wajib dibuktikan lewat backtest**.
+
+**Cara membuktikan:** jalankan **Actions → SMC Backtest → mode `eksperimen_v33`**. Laporan membandingkan:
+v3.2 tanpa fitur baru, + konfirmasi 1 close, + konfirmasi 2 close, + SMT, + SL struktur, v3.3 lengkap, dan
+v3.3 ringan. Pakai kombinasi yang ✅ (positif di data latihan **dan** ujian) dan jumlah trade-nya masih wajar.
+
+**Di sinyal Telegram:** baris 🔍 mendapat tag tambahan `Konfirmasi 2 close` dan `SMT✓` (kalau BTC/ETH ikut menembus).
+Paragraf analisis menyebutkan konfirmasi, hasil SMT, dan letak SL (di balik swing mana, atau kenapa memakai SL standar).
+
+## 6. Batasan yang tetap ada
 
 - Order limit dianggap terisi begitu harga menyentuh entry. Ini sedikit optimis, dan sengaja dibiarkan.
 - Backtest tidak menguji funding/OI/orderbook, dominance, dan filter berita (tidak ada data historis gratis).

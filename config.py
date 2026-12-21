@@ -1,5 +1,5 @@
 """
-KONFIGURASI SCANNER v3.2 — BREAKOUT
+KONFIGURASI SCANNER v3.3 — BREAKOUT
 ==========================
 Semua aturan strategi bisa diubah di sini tanpa menyentuh kode lain.
 Penjelasan tiap aturan ada di STRATEGI.md.
@@ -36,6 +36,23 @@ CONFIG = dict(
     swing_len=3,
     swing_len_m5=2,
     breakout_by="close",         # struktur dihitung dari candle CLOSE (bukan wick)
+
+    # ---------------- Anti false-break / liquidity sweep — v3.3 ----------------
+    # Semua bisa dimatikan: confirm_closes=0, smt_mode="off", sl_mode="atr" → perilaku sama persis dengan v3.2.
+    confirm_closes=2,            # KONFIRMASI: N candle setelah breakout wajib close tetap di luar range
+                                 # (di atas level untuk long / di bawah level untuk short). 0 = nonaktif.
+                                 # Sweep biasanya langsung balik masuk range dalam 1-2 candle → tersaring.
+    smt_mode="filter",           # SMT divergence vs koin pembanding (BTC untuk altcoin, ETH untuk BTC):
+                                 # "filter" = tolak breakout jika pembanding TIDAK ikut menembus high/low-nya
+                                 #            (divergence) padahal korelasinya tinggi → kemungkinan cuma sweep
+                                 # "info"   = hanya ditampilkan di sinyal, tidak memfilter
+                                 # "off"    = nonaktif
+    smt_min_corr=0.7,            # SMT hanya dipakai jika korelasi koin ke pembanding >= 0.7
+    sl_mode="structure",         # "structure" = SL di balik support/resistance sebelumnya (swing low/high terakhir
+                                 #               sebelum breakout) + buffer anti-sweep, jika lebih jauh dari SL standar
+                                 # "atr"       = SL standar v3.2 (1x ATR di balik level)
+    sl_sweep_buffer_atr=0.25,    # jarak ekstra di balik swing (x ATR) supaya SL tidak kena sapu likuiditas
+                                 # jika SL struktur > max_risk_atr, dipakai SL standar (ditandai di sinyal)
 
     # ---------------- Konfluensi sekunder (hanya menambah skor) ----------------
     fvg_min_atr=0.10,            # FVG yang ditinggalkan candle breakout

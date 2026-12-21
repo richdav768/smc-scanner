@@ -1,5 +1,6 @@
 """
-SMC CORE v3.2 — data, struktur pasar, deteksi BREAKOUT, rezim pasar, manajemen trade (fixed/partial/trailing), chart, grade A/AA/AAA.
+SMC CORE v3.3 — data, struktur pasar, deteksi BREAKOUT, rezim pasar, manajemen trade (fixed/partial/trailing), chart, grade A/AA/AAA,
+anti false-break (konfirmasi close, SMT divergence, SL di balik struktur).
 Dipakai bersama oleh scanner.py (live) dan backtest.py: aturan deteksi setup & manajemen trade sama.
 Perbedaan: live melacak pakai candle M5, backtest pakai M15; backtest tidak memakai funding/OI/orderbook/M5.
 """
@@ -333,11 +334,80 @@ def _breakout_at(c: Candles, a, b, cfg):
                 rng_atr=rng / atr_b if atr_b else 0.0, body_pct=body / rng * 100 if rng else 0.0)
 
 
-def find_breakout(coin, ltf: Candles, bias_c: Candles, ctx: Candles, cfg):
+def _aligned_corr(ltf: Candles, ref: Candles, bars):
+    """Korelasi return candle koin vs pembanding, hanya memakai candle <= candle terakhir koin (tanpa lookahead)."""
+    xs, ys = [], []
+    for i in range(max(1, len(ltf) - bars), len(ltf)):
+        j = bisect.bisect_left(ref.t, ltf.t[i])
+        if j < len(ref.t) and ref.t[j] == ltf.t[i] and j > 0 and ref.t[j - 1] == ltf.t[i - 1]:
+            xs.append(ltf.c[i] / ltf.c[i - 1] - 1)
+            ys.append(ref.c[j] / ref.c[j - 1] - 1)
+    if len(xs) < 30:
+        return 0.0
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    cov = sum((p - mx) * (q - my) for p, q in zip(xs, ys))
+    vx = sum((p - mx) ** 2 for p in xs) ** 0.5
+    vy = sum((q - my) ** 2 for q in ys) ** 0.5
+    return cov / (vx * vy) if vx and vy else 0.0
+
+
+def smt_check(ltf: Candles, ref: Candles, b, d, cfg):
+    """
+    SMT (Smart Money Technique) divergence — v3.3.
+    Koin menembus high (long) / low (short) range-nya. Apakah koin pembanding yang berkorelasi tinggi IKUT
+    menembus high/low-nya pada periode yang sama?
+      "confirm"    = pembanding ikut menembus → breakout didukung pasar (bukan gerakan sendirian)
+      "divergence" = pembanding gagal menembus → tanda klasik liquidity sweep / false break
+      "na"         = data pembanding tidak cukup
+    Hanya memakai candle sampai candle terakhir koin (tanpa melihat masa depan).
+    """
+    if ref is None or not len(ref):
+        return "na", 0.0
+    N = cfg["brk_lookback"]
+    t_first, t_brk, t_last = ltf.t[b - N], ltf.t[b], ltf.t[-1]
+    ra = bisect.bisect_left(ref.t, t_first)
+    rb = bisect.bisect_left(ref.t, t_brk)
+    re = bisect.bisect_right(ref.t, t_last)
+    if rb - ra < 0.9 * N or re <= rb:
+        return "na", 0.0
+    corr = _aligned_corr(ltf, ref.slice(max(0, re - cfg["btc_corr_bars"] - 2), re), cfg["btc_corr_bars"])
+    if d == 1:
+        ok = max(ref.h[rb:re]) > max(ref.h[ra:rb])
+    else:
+        ok = min(ref.l[rb:re]) < min(ref.l[ra:rb])
+    return ("confirm" if ok else "divergence"), corr
+
+
+def structure_sl(ltf: Candles, b, d, sl_std, entry, atr_now, k, cfg):
+    """
+    SL di balik support/resistance sebelumnya — v3.3.
+    Long : swing low terakhir sebelum candle breakout (low yang "melindungi" breakout) − buffer anti-sweep.
+    Short: swing high terakhir sebelum candle breakout + buffer anti-sweep.
+    Dipakai hanya jika lebih jauh dari SL standar (lebih aman dari sapuan likuiditas) dan masih <= max_risk_atr.
+    Mengembalikan (sl, jenis, harga_swing).
+    """
+    N = cfg["brk_lookback"]
+    sh, sl_ = swings(ltf.slice(0, b), k)            # hanya swing yang terbentuk SEBELUM candle breakout
+    pts = [i for i in (sl_ if d == 1 else sh) if i >= b - N]
+    if not pts:
+        return sl_std, "atr", None
+    i = pts[-1]
+    swing = ltf.l[i] if d == 1 else ltf.h[i]
+    cand = swing - d * cfg.get("sl_sweep_buffer_atr", 0.25) * atr_now
+    if (sl_std - cand) * d <= 0:                     # SL standar sudah di balik swing → tetap SL standar
+        return sl_std, "atr_ok", swing
+    if abs(entry - cand) > cfg["max_risk_atr"] * atr_now:
+        return sl_std, "atr_far", swing             # struktur terlalu jauh → SL standar
+    return cand, "structure", swing
+
+
+def find_breakout(coin, ltf: Candles, bias_c: Candles, ctx: Candles, cfg, ref=None):
     """
     ltf    = candle setup (M15 atau H1)
     bias_c = candle bias (H1 untuk setup M15, H4 untuk setup H1)
     ctx    = candle H1 (dipakai membentuk H4 & Daily untuk level kuat)
+    ref    = (v3.3, opsional) candle koin pembanding untuk SMT: BTC untuk altcoin, ETH untuk BTC.
+             Boleh berupa Candles atau fungsi tanpa argumen yang mengembalikan Candles (dipanggil bila perlu).
     """
     n = len(ltf)
     if n < 150 or len(ctx) < 100 or len(bias_c) < 30:
@@ -364,6 +434,13 @@ def find_breakout(coin, ltf: Candles, bias_c: Candles, ctx: Candles, cfg):
     for j in range(b + 1, n):
         if (level - ltf.c[j]) * d > cfg["brk_fail_atr"] * a[j]:
             return None
+    # v3.3 KONFIRMASI: N candle setelah breakout harus close tetap di luar range (anti false-break / sweep)
+    cc = cfg.get("confirm_closes", 0) if mode != "momentum" else 0
+    if cc:
+        if n - 1 - b < cc:
+            return None                             # belum terkonfirmasi → tunggu candle berikutnya
+        if any((ltf.c[j] - level) * d <= 0 for j in range(b + 1, b + 1 + cc)):
+            return None                             # close kembali ke dalam range → kemungkinan sweep
 
     tol = cfg["retest_tol_atr"] * atr_now
     buf = cfg["sl_buffer_atr"] * atr_now
@@ -397,6 +474,11 @@ def find_breakout(coin, ltf: Candles, bias_c: Candles, ctx: Candles, cfg):
             sl = min(min(ltf.l[j] for j in seg) - buf, level - 0.2 * atr_now)
         else:
             sl = max(max(ltf.h[j] for j in seg) + buf, level + 0.2 * atr_now)
+
+    # v3.3 SL di balik support/resistance sebelumnya + buffer anti-sweep
+    sl_type, sl_swing, sl_std = "atr", None, sl
+    if cfg.get("sl_mode", "atr") == "structure":
+        sl, sl_type, sl_swing = structure_sl(ltf, b, d, sl, entry, atr_now, k, cfg)
 
     risk = abs(entry - sl)
     if (entry - sl) * d <= 0 or not (cfg["min_risk_atr"] * atr_now <= risk <= cfg["max_risk_atr"] * atr_now):
@@ -492,6 +574,15 @@ def find_breakout(coin, ltf: Candles, bias_c: Candles, ctx: Candles, cfg):
     if cfg["use_regime_filter"] and (er < cfg["regime_er_min"] or vol_ratio < cfg["regime_vol_min"]):
         return None
 
+    # v3.3 SMT divergence vs pembanding (dicek terakhir karena paling mahal)
+    smt, smt_corr = "off", 0.0
+    if cfg.get("smt_mode", "off") != "off":
+        ref_c = ref() if callable(ref) else ref
+        smt, smt_corr = smt_check(ltf, ref_c, b, d, cfg)
+        if (cfg["smt_mode"] == "filter" and smt == "divergence"
+                and smt_corr >= cfg.get("smt_min_corr", 0.7)):
+            return None
+
     tf_lbl = "M15" if ltf.tf == MS["15m"] else "H1"
     tags = [f"Breakout {tf_lbl} (vol {bo['vr']:.1f}×)"]
     if fvg:
@@ -504,6 +595,10 @@ def find_breakout(coin, ltf: Candles, bias_c: Candles, ctx: Candles, cfg):
         tags.append("Kompresi")
     if equal:
         tags.append("Equal " + ("highs" if d == 1 else "lows"))
+    if cc:
+        tags.append(f"Konfirmasi {cc} close")
+    if smt == "confirm":
+        tags.append("SMT✓")
 
     return dict(
         id=f"{coin}-{'L' if d == 1 else 'S'}-{ltf.t[b]}", coin=coin, dir=d, mode=mode, tf=tf_lbl,
@@ -516,6 +611,8 @@ def find_breakout(coin, ltf: Candles, bias_c: Candles, ctx: Candles, cfg):
         brk_rng_atr=bo["rng_atr"], brk_body_pct=bo["body_pct"], level_age_bars=b - bo["lvl_i"],
         bars_since_brk=n - 1 - b, equal_n=equal_n, htf_bias=htf_bias, tp_src=tp_src, fee_r=fee_r,
         tf_ms=ltf.tf,
+        # --- v3.3: anti false-break ---
+        confirm_n=cc, smt=smt, smt_corr=smt_corr, sl_type=sl_type, sl_swing=sl_swing, sl_std=sl_std,
     )
 
 

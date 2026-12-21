@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-SCANNER v3.2 (BREAKOUT) — live
+SCANNER v3.3 (BREAKOUT) — live
 =====================
 Dijalankan tiap 15 menit (GitHub Actions). Setiap run:
   1. Melacak sinyal yang masih aktif: entry terisi? geser SL ke BE? kena TP/SL? kadaluarsa?
@@ -9,6 +9,7 @@ Dijalankan tiap 15 menit (GitHub Actions). Setiap run:
   4. Kirim HANYA setup baru (tidak mengulang), maksimal sesuai slot risiko.
   5. Ringkasan harian performa (win rate, R) sekali sehari.
   v3.2: setiap sinyal diberi GRADE (A / AA / AAA) + paragraf analisis & alasan entry.
+  v3.3: anti false-break: konfirmasi close setelah breakout, SMT divergence (vs BTC/ETH), SL di balik struktur.
 State tersimpan di folder state/ (di-commit otomatis oleh workflow).
 
 Bukan saran keuangan. Pakai untuk paper trade & evaluasi dulu.
@@ -440,7 +441,17 @@ def analysis_text(s, info, btc, cfg, news):
                             ("kompresi", s["compression"]), (f"equal {'highs' if up else 'lows'}", s["equal"])) if ok]
     t = (f"{coin} breakout {'naik' if up else 'turun'} dari range {_hours(cfg['brk_lookback'], s['tf_ms'])} di "
          f"{fp(s['level'])} dengan candle kuat ({_num(s['brk_rng_atr'])}× ATR, volume {_num(s['vr'])}×)"
-         + (f" plus {join(conf)}. " if conf else ". "))
+         + (f" plus {join(conf)}" if conf else ""))
+    # v3.3: konfirmasi & SMT
+    ref_name = "ETH" if coin == "BTC" else "BTC"
+    v33 = []
+    if s.get("confirm_n"):
+        v33.append(f"dikonfirmasi {s['confirm_n']} candle close bertahan {'di atas' if up else 'di bawah'} level")
+    if s.get("smt") == "confirm":
+        v33.append(f"{ref_name} ikut menembus {'high' if up else 'low'}-nya (SMT searah)")
+    elif s.get("smt") == "divergence":
+        v33.append(f"{ref_name} belum ikut menembus (divergensi SMT)")
+    t += ("; " + join(v33) + ". ") if v33 else ". "
 
     # 2) Konteks yang penting saja
     trend_ok = s.get("htf_bias") == d
@@ -469,7 +480,18 @@ def analysis_text(s, info, btc, cfg, news):
         t += (f"Entry limit {fp(s['entry'])} di retest ({'resistance jadi support' if up else 'support jadi resistance'}), ")
     else:
         t += f"Entry market sekitar {fp(s['entry'])}, "
-    t += f"SL {fp(s['sl'])} di balik level, TP {fp(s['tp'])} di {src} (RR 1:{_num(s['rr'])}). "
+    sw = s.get("sl_swing")
+    sup = "support" if up else "resistance"
+    if s.get("sl_type") == "structure":
+        sl_txt = (f"SL {fp(s['sl'])} {'di bawah swing low' if up else 'di atas swing high'} {fp(sw)} "
+                  f"({sup} sebelumnya) + buffer anti-sweep")
+    elif s.get("sl_type") == "atr_ok":
+        sl_txt = f"SL {fp(s['sl'])} di balik level, sudah melewati {sup} sebelumnya"
+    elif s.get("sl_type") == "atr_far":
+        sl_txt = f"SL {fp(s['sl'])} di balik level ({sup} sebelumnya terlalu jauh)"
+    else:
+        sl_txt = f"SL {fp(s['sl'])} di balik level"
+    t += f"{sl_txt}, TP {fp(s['tp'])} di {src} (RR 1:{_num(s['rr'])}). "
 
     # 4) Grade: alasan singkat
     g = s.get("grade", "A")
@@ -489,6 +511,8 @@ def analysis_text(s, info, btc, cfg, news):
         why = join(lim) if lim else f"skor {_num(s['score'])}"
     t += f"Grade {g}: {why}."
     warn = (["akhir pekan"] if core.is_weekend(s["created_t"]) else []) + (["ada rilis berita"] if news else [])
+    if s.get("smt") == "divergence":
+        warn.append(f"{ref_name} tidak ikut breakout (risiko false break)")
     if warn:
         t += f" Waspadai {join(warn)}."
     return "📝 <b>Analisis:</b> " + html.escape(t, quote=False)
@@ -562,6 +586,19 @@ def run(demo=False, telegram=True, now_ms=None, client=None, cfg=None):
         return h1, h1.resample(core.MS["4h"]), h1
 
     btc_ltf, btc_bias, btc_ctx = series("BTC")
+
+    _eth = {}
+
+    def eth_ltf():
+        """v3.3: pembanding SMT untuk BTC (diambil hanya jika BTC punya kandidat breakout)."""
+        if "c" not in _eth:
+            try:
+                _eth["c"] = client.candles("ETH", "15m" if tf15 else "1h",
+                                           cfg["m15_bars"] if tf15 else cfg["h1_bars"], now_ms)
+            except Exception as ex:
+                print(f"[smt] ETH tidak terbaca: {ex}")
+                _eth["c"] = None
+        return _eth["c"]
     btc = core.btc_context(btc_ltf, btc_bias, cfg)
     daily_summary(st, now_ms, btc, notifier, demo)
 
@@ -605,7 +642,7 @@ def run(demo=False, telegram=True, now_ms=None, client=None, cfg=None):
         coin = info["coin"]
         try:
             ltf, bias_c, ctx = (btc_ltf, btc_bias, btc_ctx) if coin == "BTC" else series(coin)
-            s = core.find_breakout(coin, ltf, bias_c, ctx, cfg)
+            s = core.find_breakout(coin, ltf, bias_c, ctx, cfg, ref=eth_ltf if coin == "BTC" else btc_ltf)
             if not s or s["id"] in st["seen"] or s["id"] in st["signals"]:
                 continue
             if any(x["coin"] == coin for x in st["signals"].values()):
