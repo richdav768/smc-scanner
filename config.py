@@ -39,7 +39,8 @@ CONFIG = dict(
 
     # ---------------- Anti false-break / liquidity sweep — v3.3 ----------------
     # Semua bisa dimatikan: confirm_closes=0, smt_mode="off", sl_mode="atr" → perilaku sama persis dengan v3.2.
-    confirm_closes=2,            # KONFIRMASI: N candle setelah breakout wajib close tetap di luar range
+    # Pilihan aktif (hasil eksperimen_v33 21 Des 2026): hanya SMT filter. Konfirmasi close & SL struktur dimatikan.
+    confirm_closes=0,            # KONFIRMASI: N candle setelah breakout wajib close tetap di luar range
                                  # (di atas level untuk long / di bawah level untuk short). 0 = nonaktif.
                                  # Sweep biasanya langsung balik masuk range dalam 1-2 candle → tersaring.
     smt_mode="filter",           # SMT divergence vs koin pembanding (BTC untuk altcoin, ETH untuk BTC):
@@ -48,7 +49,7 @@ CONFIG = dict(
                                  # "info"   = hanya ditampilkan di sinyal, tidak memfilter
                                  # "off"    = nonaktif
     smt_min_corr=0.7,            # SMT hanya dipakai jika korelasi koin ke pembanding >= 0.7
-    sl_mode="structure",         # "structure" = SL di balik support/resistance sebelumnya (swing low/high terakhir
+    sl_mode="atr",               # "structure" = SL di balik support/resistance sebelumnya (swing low/high terakhir
                                  #               sebelum breakout) + buffer anti-sweep, jika lebih jauh dari SL standar
                                  # "atr"       = SL standar v3.2 (1x ATR di balik level)
     sl_sweep_buffer_atr=0.25,    # jarak ekstra di balik swing (x ATR) supaya SL tidak kena sapu likuiditas
