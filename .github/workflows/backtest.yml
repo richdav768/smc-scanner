@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "normal = laporan lengkap config sekarang | eksperimen = bandingkan 11 varian"
+        description: "normal = laporan lengkap config sekarang | eksperimen = 11 varian lama | eksperimen_v33 = uji fitur anti false-break"
         type: choice
-        options: [normal, eksperimen]
-        default: eksperimen
+        options: [normal, eksperimen, eksperimen_v33]
+        default: eksperimen_v33
       days:
         description: "Hari data M15 (maks 50)"
         default: "50"
@@ -32,6 +32,7 @@ jobs:
       - run: |
           EXTRA=""
           if [ "${{ github.event.inputs.mode }}" = "eksperimen" ]; then EXTRA="--experiments"; fi
+          if [ "${{ github.event.inputs.mode }}" = "eksperimen_v33" ]; then EXTRA="--experiments v33"; fi
           python backtest.py --days ${{ github.event.inputs.days }} --days-h1 ${{ github.event.inputs.days_h1 }} --coins ${{ github.event.inputs.coins }} $EXTRA
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
